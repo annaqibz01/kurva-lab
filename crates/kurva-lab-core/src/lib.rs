@@ -4,6 +4,7 @@ pub mod linalg;
 pub mod math;
 pub mod presets;
 pub mod settings;
+pub mod simd;
 pub mod types;
 
 pub use linalg::{CubicBezier2, QuadBezier2, solve_linear_system};
