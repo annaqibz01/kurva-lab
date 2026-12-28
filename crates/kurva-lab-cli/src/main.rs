@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use kurva_lab_core::VmColor;
 use kurva_lab_engine::VectorEngine;
 use kurva_lab_parity::{ParityResult, compare_bytes};
 
@@ -32,6 +33,67 @@ fn read_bgra_with_header(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
     Some((w as usize, h as usize, bytes[8..8 + expected].to_vec()))
 }
 
+fn strip_cr(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().copied().filter(|&b| b != b'\r').collect()
+}
+
+fn mask_eps_creation_date(bytes: &[u8]) -> Vec<u8> {
+    let s = String::from_utf8_lossy(bytes);
+    let mut out = String::with_capacity(s.len());
+    for line in s.split_inclusive('\n') {
+        if line.starts_with("%%CreationDate:") {
+            out.push_str("%%CreationDate: <MASKED>\n");
+        } else {
+            out.push_str(line);
+        }
+    }
+    out.into_bytes()
+}
+
+fn check_case(name: &str, expected: &[u8], actual: &[u8], passed: &mut usize) {
+    match compare_bytes(expected, actual) {
+        ParityResult::ExactMatch { len } => {
+            println!("PASS {name} ({len} B)");
+            *passed += 1;
+        }
+        ParityResult::Mismatch {
+            first_diff_offset,
+            expected_len,
+            actual_len,
+            ..
+        } => {
+            let lo = first_diff_offset.saturating_sub(12);
+            let e_hi = (first_diff_offset + 20).min(expected_len);
+            let a_hi = (first_diff_offset + 20).min(actual_len);
+            println!(
+                "DIFF {name}: off={first_diff_offset} exp={expected_len}B act={actual_len}B\n  exp: {:?}\n  act: {:?}",
+                String::from_utf8_lossy(&expected[lo..e_hi]),
+                String::from_utf8_lossy(&actual[lo..a_hi])
+            );
+        }
+    }
+}
+
+fn run_engine(
+    ref_root: &Path,
+    input_name: &str,
+    fixed: bool,
+    k: usize,
+    is_aa: bool,
+    flatten_white: bool,
+) -> Option<VectorEngine> {
+    let in_path = ref_root.join("inputs").join(input_name);
+    let (w, h, bgra) = read_bgra_with_header(&in_path)?;
+    let mut engine = VectorEngine::default();
+    engine.load_bgra(&bgra, w, h);
+    if flatten_white {
+        engine.settings.transparency_mode = 2;
+        engine.settings.background_color = VmColor::new(1.0, 1.0, 1.0, 1.0);
+    }
+    engine.run_pipeline(fixed, k, is_aa);
+    Some(engine)
+}
+
 fn run_parity_check() {
     let ref_root = Path::new(".refs/vector-machine-re/wine_test");
     if !ref_root.exists() {
@@ -39,53 +101,129 @@ fn run_parity_check() {
         std::process::exit(1);
     }
 
-    let cases: [(&str, &str, bool, usize, bool); 5] = [
-        ("logo_sharp.bgra", "sharp_all.svg", false, 0, false),
-        ("logo_aa.bgra", "aa.svg", false, 0, true),
-        ("transparent.bgra", "transparent.svg", false, 0, false),
-        ("tiny_edge.bgra", "tiny_edge.svg", false, 0, false),
-        ("photo_grad.bgra", "photo_grad.svg", false, 0, true),
-    ];
-
     let mut passed = 0usize;
-    for (input_name, expected_name, fixed, k, is_aa) in cases {
-        let in_path = ref_root.join("inputs").join(input_name);
-        let exp_path = ref_root.join("out").join(expected_name);
-        let Some((w, h, bgra)) = read_bgra_with_header(&in_path) else {
-            eprintln!("SKIP {expected_name}: invalid .bgra {}", in_path.display());
-            continue;
-        };
-        let Ok(expected) = fs::read(&exp_path) else {
-            eprintln!("SKIP {expected_name}: cannot read {}", exp_path.display());
-            continue;
-        };
-        let expected_lf: Vec<u8> = expected.into_iter().filter(|&b| b != b'\r').collect();
+    let mut total = 0usize;
 
-        let mut engine = VectorEngine::default();
-        engine.load_bgra(&bgra, w, h);
-        engine.run_pipeline(fixed, k, is_aa);
-        let actual = engine.export_svg_string();
-        match compare_bytes(&expected_lf, actual.as_bytes()) {
-            ParityResult::ExactMatch { len } => {
-                println!("PASS {expected_name} ({len} B)");
-                passed += 1;
-            }
-            ParityResult::Mismatch {
-                first_diff_offset,
-                expected_len,
-                actual_len,
-                ..
-            } => {
-                let lo = first_diff_offset.saturating_sub(12);
-                let e_hi = (first_diff_offset + 20).min(expected_len);
-                let a_hi = (first_diff_offset + 20).min(actual_len);
-                println!(
-                    "DIFF {expected_name} ({w}x{h}): off={first_diff_offset} exp={expected_len}B act={actual_len}B\n  exp: {:?}\n  act: {:?}",
-                    String::from_utf8_lossy(&expected_lf[lo..e_hi]),
-                    String::from_utf8_lossy(&actual.as_bytes()[lo..a_hi])
-                );
-            }
-        }
+    // 1-6: logo_sharp variants (SVG, stroked SVG, EPS, abbr EPS, AI, PDF raw CRLF)
+    if let Some(mut eng) = run_engine(ref_root, "logo_sharp.bgra", false, 0, false, false) {
+        let out_dir = ref_root.join("out");
+
+        // sharp_all.svg
+        total += 1;
+        let exp = strip_cr(&fs::read(out_dir.join("sharp_all.svg")).unwrap());
+        check_case(
+            "sharp_all.svg",
+            &exp,
+            eng.export_svg_string().as_bytes(),
+            &mut passed,
+        );
+
+        // sharp_stroked.svg
+        total += 1;
+        eng.exporter_settings.shape_stroking_mode = 0;
+        let exp = strip_cr(&fs::read(out_dir.join("sharp_stroked.svg")).unwrap());
+        check_case(
+            "sharp_stroked.svg",
+            &exp,
+            eng.export_svg_string().as_bytes(),
+            &mut passed,
+        );
+        eng.exporter_settings.shape_stroking_mode = 1;
+
+        // sharp_all.eps (LF + %%CreationDate masked)
+        total += 1;
+        let exp =
+            mask_eps_creation_date(&strip_cr(&fs::read(out_dir.join("sharp_all.eps")).unwrap()));
+        let act = mask_eps_creation_date(eng.export_eps_string().as_bytes());
+        check_case("sharp_all.eps", &exp, &act, &mut passed);
+
+        // sharp_eps_abbr.eps (--eps-compat 0 --shape-stroking 0)
+        total += 1;
+        eng.exporter_settings.eps_compatibility_mode = 0;
+        eng.exporter_settings.shape_stroking_mode = 0;
+        let exp = mask_eps_creation_date(&strip_cr(
+            &fs::read(out_dir.join("sharp_eps_abbr.eps")).unwrap(),
+        ));
+        let act = mask_eps_creation_date(eng.export_eps_string().as_bytes());
+        check_case("sharp_eps_abbr.eps", &exp, &act, &mut passed);
+        eng.exporter_settings.eps_compatibility_mode = 1;
+        eng.exporter_settings.shape_stroking_mode = 1;
+
+        // sharp_all.ai
+        total += 1;
+        let exp = strip_cr(&fs::read(out_dir.join("sharp_all.ai")).unwrap());
+        check_case(
+            "sharp_all.ai",
+            &exp,
+            eng.export_ai_string().as_bytes(),
+            &mut passed,
+        );
+
+        // sharp_all.pdf (RAW CRLF byte-for-byte!)
+        total += 1;
+        let exp = fs::read(out_dir.join("sharp_all.pdf")).unwrap();
+        check_case("sharp_all.pdf", &exp, &eng.export_pdf_bytes(), &mut passed);
     }
-    println!("parity summary: {passed}/{} exact SVG matches", cases.len());
+
+    // 7: transparent.svg
+    if let Some(eng) = run_engine(ref_root, "transparent.bgra", false, 0, false, false) {
+        total += 1;
+        let exp = strip_cr(&fs::read(ref_root.join("out/transparent.svg")).unwrap());
+        check_case(
+            "transparent.svg",
+            &exp,
+            eng.export_svg_string().as_bytes(),
+            &mut passed,
+        );
+    }
+
+    // 8: transparent_flat.svg
+    if let Some(eng) = run_engine(ref_root, "transparent.bgra", false, 0, false, true) {
+        total += 1;
+        let exp = strip_cr(&fs::read(ref_root.join("out/transparent_flat.svg")).unwrap());
+        check_case(
+            "transparent_flat.svg",
+            &exp,
+            eng.export_svg_string().as_bytes(),
+            &mut passed,
+        );
+    }
+
+    // 9: tiny_edge.svg
+    if let Some(eng) = run_engine(ref_root, "tiny_edge.bgra", false, 0, false, false) {
+        total += 1;
+        let exp = strip_cr(&fs::read(ref_root.join("out/tiny_edge.svg")).unwrap());
+        check_case(
+            "tiny_edge.svg",
+            &exp,
+            eng.export_svg_string().as_bytes(),
+            &mut passed,
+        );
+    }
+
+    // 10: aa.svg
+    if let Some(eng) = run_engine(ref_root, "logo_aa.bgra", false, 0, true, false) {
+        total += 1;
+        let exp = strip_cr(&fs::read(ref_root.join("out/aa.svg")).unwrap());
+        check_case(
+            "aa.svg",
+            &exp,
+            eng.export_svg_string().as_bytes(),
+            &mut passed,
+        );
+    }
+
+    // 11: photo_grad.svg
+    if let Some(eng) = run_engine(ref_root, "photo_grad.bgra", false, 0, true, false) {
+        total += 1;
+        let exp = strip_cr(&fs::read(ref_root.join("out/photo_grad.svg")).unwrap());
+        check_case(
+            "photo_grad.svg",
+            &exp,
+            eng.export_svg_string().as_bytes(),
+            &mut passed,
+        );
+    }
+
+    println!("parity summary: {passed}/{total} exact byte-for-byte matches");
 }

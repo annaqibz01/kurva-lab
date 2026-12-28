@@ -5,7 +5,7 @@ use kurva_lab_core::{
     Array2, Color4, ExporterSettings, Palette, PresetParams, VectorImage, VmVectorizationSettings,
     reset_my_prng_vm,
 };
-use kurva_lab_export::export_svg;
+use kurva_lab_export::{export_ai, export_eps, export_pdf, export_svg};
 use kurva_lab_geom::{
     BezierFitterParams, ContourSmootherParams, fit_contours_ex, smooth_contours,
     trace_boundaries_ex,
@@ -109,6 +109,30 @@ impl VectorEngine {
 
     pub fn export_svg_string(&self) -> String {
         export_svg(
+            &self.vector_image,
+            (self.work_img.width(), self.work_img.height()),
+            &self.exporter_settings,
+        )
+    }
+
+    pub fn export_eps_string(&self) -> String {
+        export_eps(
+            &self.vector_image,
+            (self.work_img.width(), self.work_img.height()),
+            &self.exporter_settings,
+        )
+    }
+
+    pub fn export_ai_string(&self) -> String {
+        export_ai(
+            &self.vector_image,
+            (self.work_img.width(), self.work_img.height()),
+            &self.exporter_settings,
+        )
+    }
+
+    pub fn export_pdf_bytes(&self) -> Vec<u8> {
+        export_pdf(
             &self.vector_image,
             (self.work_img.width(), self.work_img.height()),
             &self.exporter_settings,
