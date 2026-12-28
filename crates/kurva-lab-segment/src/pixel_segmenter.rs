@@ -1,7 +1,7 @@
 //! Pixel-level connected-component segmentation and exact Ward merging (`segmenters.cpp`).
 
 use kurva_lab_core::{
-    Array2, Color4, NEIGHBORS4_I, NEIGHBORS4_J, Palette, PixelSegment, PixelSegmentation,
+    Array2, Color4, Palette, PixelSegment, PixelSegmentation,
 };
 
 /// Configuration parameters for `PixelSegmenter` loaded from `EP_*.txt`.
@@ -213,11 +213,18 @@ impl ExactSegState {
     }
 
     #[inline]
-    fn id_of(&self, k: usize) -> i32 {
+    fn id_of_compress(&mut self, k: usize) -> i32 {
         let mut id = self.map[k];
-        if self.redir_dirty {
-            while id >= 0 && self.redir[id as usize] != id {
-                id = self.redir[id as usize];
+        if self.redir_dirty && id >= 0 {
+            let mut root = id;
+            while self.redir[root as usize] != root {
+                let p = self.redir[root as usize];
+                self.redir[root as usize] = self.redir[p as usize];
+                root = p;
+            }
+            if root != id {
+                self.map[k] = root;
+                id = root;
             }
         }
         id
@@ -230,7 +237,9 @@ impl ExactSegState {
         for v in &mut self.map {
             let mut id = *v;
             while id >= 0 && self.redir[id as usize] != id {
-                id = self.redir[id as usize];
+                let p = self.redir[id as usize];
+                self.redir[id as usize] = self.redir[p as usize];
+                id = p;
             }
             *v = id;
         }
@@ -242,36 +251,38 @@ impl ExactSegState {
         let w = self.w;
         let h = self.h;
         let n = w * h;
-        let mut stack = Vec::with_capacity(1024);
+        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(1024);
         let mut new_id = 0i32;
-        for k in 0..n {
-            let old_id = self.map[k];
-            if old_id >= 0 {
-                let marker = !new_id;
-                stack.clear();
-                stack.push(k);
-                self.map[k] = marker;
-                while let Some(cur) = stack.pop() {
-                    let cx = cur % w;
-                    let cy = cur / w;
-                    if cx + 1 < w && self.map[cur + 1] == old_id {
-                        self.map[cur + 1] = marker;
-                        stack.push(cur + 1);
+        for y in 0..h {
+            let row = y * w;
+            for x in 0..w {
+                let k = row + x;
+                let old_id = self.map[k];
+                if old_id >= 0 {
+                    let marker = !new_id;
+                    stack.clear();
+                    stack.push((x, y, k));
+                    self.map[k] = marker;
+                    while let Some((cx, cy, cur)) = stack.pop() {
+                        if cx + 1 < w && self.map[cur + 1] == old_id {
+                            self.map[cur + 1] = marker;
+                            stack.push((cx + 1, cy, cur + 1));
+                        }
+                        if cx > 0 && self.map[cur - 1] == old_id {
+                            self.map[cur - 1] = marker;
+                            stack.push((cx - 1, cy, cur - 1));
+                        }
+                        if cy + 1 < h && self.map[cur + w] == old_id {
+                            self.map[cur + w] = marker;
+                            stack.push((cx, cy + 1, cur + w));
+                        }
+                        if cy > 0 && self.map[cur - w] == old_id {
+                            self.map[cur - w] = marker;
+                            stack.push((cx, cy - 1, cur - w));
+                        }
                     }
-                    if cx > 0 && self.map[cur - 1] == old_id {
-                        self.map[cur - 1] = marker;
-                        stack.push(cur - 1);
-                    }
-                    if cy + 1 < h && self.map[cur + w] == old_id {
-                        self.map[cur + w] = marker;
-                        stack.push(cur + w);
-                    }
-                    if cy > 0 && self.map[cur - w] == old_id {
-                        self.map[cur - w] = marker;
-                        stack.push(cur - w);
-                    }
+                    new_id += 1;
                 }
-                new_id += 1;
             }
         }
         for v in &mut self.map {
@@ -279,20 +290,26 @@ impl ExactSegState {
         }
         self.max_id = new_id - 1;
         let sz = new_id.max(0) as usize;
-        self.redir = (0..sz as i32).collect();
+        self.redir.clear();
+        self.redir.extend(0..sz as i32);
         self.redir_dirty = false;
-        self.cnt = vec![0; sz];
-        self.sum = vec![[0.0; 4]; sz];
-        for (k, &id) in self.map.iter().enumerate() {
+        self.cnt.clear();
+        self.cnt.resize(sz, 0);
+        self.sum.clear();
+        self.sum.resize(sz, [0.0; 4]);
+        let img_data = img.data();
+        for (k, &id) in self.map.iter().enumerate().take(n) {
             if id < 0 || id as usize >= sz {
                 continue;
             }
             let sid = id as usize;
             self.cnt[sid] += 1;
-            let px = img.data()[k];
-            for c in 0..4 {
-                self.sum[sid][c] += px.d[c] as f32 * 0.003_921_569_f32;
-            }
+            let px = img_data[k];
+            let s = &mut self.sum[sid];
+            s[0] += px.d[0] as f32 * 0.003_921_569_f32;
+            s[1] += px.d[1] as f32 * 0.003_921_569_f32;
+            s[2] += px.d[2] as f32 * 0.003_921_569_f32;
+            s[3] += px.d[3] as f32 * 0.003_921_569_f32;
         }
     }
 
@@ -402,26 +419,32 @@ pub fn run_over_segmentation(
     let h = st.h;
 
     for iter in 0..params.max_iterations {
-        let mut k = 0usize;
         for y in 0..h {
+            let row = y * w;
+            let has_down = y + 1 < h;
             for x in 0..w {
-                let mut s1 = st.id_of(k) as usize;
-                for d in 0..2 {
-                    let nx = x as i32 + NEIGHBORS4_I[d];
-                    let ny = y as i32 + NEIGHBORS4_J[d];
-                    if nx < w as i32 && ny < h as i32 {
-                        let k2 = nx as usize + ny as usize * w;
-                        let s2 = st.id_of(k2) as usize;
-                        if s2 != s1
-                            && consider_pair(
-                                &mut st, img, k, k2, s1, s2, cur_lam, lam_fin, loop_min, spw, spp,
-                            )
-                        {
-                            s1 = st.id_of(k) as usize;
-                        }
+                let k = row + x;
+                let mut s1 = st.id_of_compress(k) as usize;
+                if x + 1 < w {
+                    let k2 = k + 1;
+                    let s2 = st.id_of_compress(k2) as usize;
+                    if s2 != s1
+                        && consider_pair(
+                            &mut st, img, k, k2, s1, s2, cur_lam, lam_fin, loop_min, spw, spp,
+                        )
+                    {
+                        s1 = st.id_of_compress(k) as usize;
                     }
                 }
-                k += 1;
+                if has_down {
+                    let k2 = k + w;
+                    let s2 = st.id_of_compress(k2) as usize;
+                    if s2 != s1 {
+                        let _ = consider_pair(
+                            &mut st, img, k, k2, s1, s2, cur_lam, lam_fin, loop_min, spw, spp,
+                        );
+                    }
+                }
             }
         }
         if (iter + 1) % step_mod == 0 {
@@ -434,23 +457,27 @@ pub fn run_over_segmentation(
     st.update_statistics(img);
     if params.min_num_pixels > 0 {
         let min_px = params.min_num_pixels;
-        let mut k = 0usize;
         for y in 0..h {
+            let row = y * w;
+            let has_down = y + 1 < h;
             for x in 0..w {
-                let mut s1 = st.id_of(k) as usize;
-                for d in 0..2 {
-                    let nx = x as i32 + NEIGHBORS4_I[d];
-                    let ny = y as i32 + NEIGHBORS4_J[d];
-                    if nx < w as i32 && ny < h as i32 {
-                        let k2 = nx as usize + ny as usize * w;
-                        let s2 = st.id_of(k2) as usize;
-                        if s2 != s1 && (st.cnt[s1] < min_px || st.cnt[s2] < min_px) {
-                            st.merge_segments(s1, s2);
-                            s1 = st.id_of(k) as usize;
-                        }
+                let k = row + x;
+                let mut s1 = st.id_of_compress(k) as usize;
+                if x + 1 < w {
+                    let k2 = k + 1;
+                    let s2 = st.id_of_compress(k2) as usize;
+                    if s2 != s1 && (st.cnt[s1] < min_px || st.cnt[s2] < min_px) {
+                        st.merge_segments(s1, s2);
+                        s1 = st.id_of_compress(k) as usize;
                     }
                 }
-                k += 1;
+                if has_down {
+                    let k2 = k + w;
+                    let s2 = st.id_of_compress(k2) as usize;
+                    if s2 != s1 && (st.cnt[s1] < min_px || st.cnt[s2] < min_px) {
+                        st.merge_segments(s1, s2);
+                    }
+                }
             }
         }
         st.update_statistics(img);

@@ -7,7 +7,7 @@
 //! - Beach splitting (`splitAndMergeBeaches`) and diagonal extrusions
 //! - Shadowing segment decision tree (`isProbablyShadowingSegment`)
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use kurva_lab_core::{
     Array2, Color4, NEIGHBORS8_I, NEIGHBORS8_J, Palette, PixelSegment, PixelSegmentation,
@@ -648,7 +648,8 @@ impl ExactSubPixelState {
         max_target_px: usize,
         max_src_px: usize,
     ) -> usize {
-        let mut tested = BTreeSet::new();
+        let mut tested: HashSet<u32> = HashSet::new();
+        let mut bnd: Vec<usize> = Vec::new();
         let mut merges = 0usize;
         let n_seg = self.segs.len();
         for s in 0..n_seg {
@@ -660,14 +661,15 @@ impl ExactSubPixelState {
             if src_sz <= max_src_px && self.redir[s] == s as i32 {
                 let mut best_nb: Option<usize> = None;
                 let mut best_cost = self.lambda_f as f64;
-                let bnd: Vec<usize> = self.segs[s].boundary_pixels.iter().copied().collect();
-                for k in bnd {
+                bnd.clear();
+                bnd.extend(self.segs[s].boundary_pixels.iter().copied());
+                for &k in &bnd {
                     let nb = self.id_of(self.map[k]) as usize;
                     if nb == s {
                         continue;
                     }
                     let key = (nb as u32) | ((s as u32) << 16);
-                    if tested.contains(&key) {
+                    if !tested.insert(key) {
                         continue;
                     }
                     if self.segs[nb].num_pixels > max_target_px {
@@ -678,7 +680,6 @@ impl ExactSubPixelState {
                         best_cost = c;
                         best_nb = Some(nb);
                     }
-                    tested.insert(key);
                 }
                 if let Some(nb) = best_nb {
                     self.merge_segments(img, pal, nb, s);
@@ -1007,7 +1008,7 @@ impl ExactSubPixelState {
     fn flag_shadow_segments(&mut self) {
         let n_seg = (self.max_id + 1).max(0) as usize;
         let mut feats = vec![[0.0_f64; 42]; n_seg];
-        let mut nbs = vec![BTreeSet::new(); n_seg];
+        let mut nbs: Vec<Vec<i32>> = vec![Vec::new(); n_seg];
         let mut min_x = vec![self.w; n_seg];
         let mut max_x = vec![0usize; n_seg];
         let mut min_y = vec![self.h; n_seg];
@@ -1028,8 +1029,8 @@ impl ExactSubPixelState {
                     let ny = y as i32 + NEIGHBORS8_J[d];
                     if nx >= 0 && nx < self.w as i32 && ny >= 0 && ny < self.h as i32 {
                         let ns = self.map[nx as usize + ny as usize * self.w];
-                        if ns != s {
-                            nbs[su].insert(ns);
+                        if ns != s && !nbs[su].contains(&ns) {
+                            nbs[su].push(ns);
                         }
                     }
                 }

@@ -79,8 +79,8 @@ impl WeightsFinder {
         }
 
         let m = m.min(9);
-        let mut a = vec![0.0_f64; m * m];
-        let mut g = vec![0.0_f64; m];
+        let mut a = [0.0_f64; 81];
+        let mut g = [0.0_f64; 9];
         for j in 0..m {
             for i in 0..m {
                 let mut dot = 0.0;
@@ -97,17 +97,25 @@ impl WeightsFinder {
             g[j] = gj;
         }
 
-        let mut active = vec![false; m];
-        let mut b = vec![1.0_f64; m];
-        let mut b_rhs = vec![1.0_f64];
-        let mut w = vec![0.0_f64; m];
+        let mut active = [false; 9];
+        let mut b = [0.0_f64; 81];
+        for v in &mut b[..m] {
+            *v = 1.0;
+        }
+        let mut b_rhs = [0.0_f64; 9];
+        b_rhs[0] = 1.0;
+        let mut w = [0.0_f64; 9];
+        let mut a_inv_b = [0.0_f64; 81];
+        let mut schur = [0.0_f64; 81];
+        let mut rhs = [0.0_f64; 9];
+        let mut lam = [0.0_f64; 9];
+        let mut g_mod = [0.0_f64; 9];
 
-        for nc in (1usize..).take(m) {
-            let mut a_inv_b = vec![0.0_f64; m * nc];
+        for nc in 1..=m {
             for c in 0..nc {
                 if !cholesky_solve(
                     m,
-                    &a,
+                    &a[..m * m],
                     &b[c * m..(c + 1) * m],
                     &mut a_inv_b[c * m..(c + 1) * m],
                 ) {
@@ -116,7 +124,6 @@ impl WeightsFinder {
                     return false;
                 }
             }
-            let mut schur = vec![0.0_f64; nc * nc];
             for j in 0..nc {
                 for i in 0..nc {
                     let mut s = 0.0;
@@ -127,7 +134,6 @@ impl WeightsFinder {
                 }
                 schur[j + j * nc] += 1e-12;
             }
-            let mut rhs = vec![0.0_f64; nc];
             for c in 0..nc {
                 let mut s = 0.0;
                 for k in 0..m {
@@ -135,17 +141,17 @@ impl WeightsFinder {
                 }
                 rhs[c] = s - b_rhs[c];
             }
-            let mut lam = vec![0.0_f64; nc];
-            if !cholesky_solve(nc, &schur, &rhs, &mut lam) {
+            if !cholesky_solve(nc, &schur[..nc * nc], &rhs[..nc], &mut lam[..nc]) {
                 break;
             }
-            let mut g_mod = g.clone();
+            g_mod[..m].copy_from_slice(&g[..m]);
             for c in 0..nc {
+                let lc = lam[c];
                 for k in 0..m {
-                    g_mod[k] -= b[k + c * m] * lam[c];
+                    g_mod[k] -= b[k + c * m] * lc;
                 }
             }
-            if !cholesky_solve(m, &a, &g_mod, &mut w) {
+            if !cholesky_solve(m, &a[..m * m], &g_mod[..m], &mut w[..m]) {
                 break;
             }
 
@@ -162,10 +168,10 @@ impl WeightsFinder {
                 break;
             }
             active[wi] = true;
-            let old = b.len();
-            b.resize(old + m, 0.0);
-            b[old + wi] = 1.0;
-            b_rhs.push(0.0);
+            let col_start = nc * m;
+            b[col_start..col_start + m].fill(0.0);
+            b[col_start + wi] = 1.0;
+            b_rhs[nc] = 0.0;
         }
 
         let mut sum = 0.0;
@@ -185,10 +191,10 @@ impl WeightsFinder {
 }
 
 fn cholesky_solve(n: usize, a: &[f64], b: &[f64], x: &mut [f64]) -> bool {
-    if n == 0 {
+    if n == 0 || n > 9 {
         return false;
     }
-    let mut l = vec![0.0_f64; n * n];
+    let mut l = [0.0_f64; 81];
     for i in 0..n {
         for j in 0..=i {
             let mut sum = a[i + j * n];
@@ -205,7 +211,7 @@ fn cholesky_solve(n: usize, a: &[f64], b: &[f64], x: &mut [f64]) -> bool {
             }
         }
     }
-    let mut y = vec![0.0_f64; n];
+    let mut y = [0.0_f64; 9];
     for i in 0..n {
         let mut sum = b[i];
         for k in 0..i {
