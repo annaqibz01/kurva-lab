@@ -9,11 +9,86 @@ use kurva_lab_parity::{ParityResult, compare_bytes};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(|s| s.as_str()) == Some("parity") {
-        run_parity_check();
-        return;
+    match args.get(1).map(|s| s.as_str()) {
+        Some("parity") => run_parity_check(),
+        Some("run") => run_single_image(&args[2..]),
+        _ => println!(
+            "usage:\n  kurva-lab parity\n  kurva-lab run <input.bgra> <output.svg> <preset_code> [--fixed <k>] [--aa] [--classify-prng]"
+        ),
     }
-    println!("kurva-lab ready (use `kurva-lab parity` to check golden baselines)");
+}
+
+fn run_single_image(args: &[String]) {
+    if args.len() < 3 {
+        eprintln!(
+            "usage: kurva-lab run <input.bgra> <output.svg> <preset_code> [--fixed <k>] [--aa] [--classify-prng]"
+        );
+        std::process::exit(1);
+    }
+    let in_path = Path::new(&args[0]);
+    let out_path = Path::new(&args[1]);
+    let preset_code: usize = args[2].parse().unwrap_or_else(|_| {
+        eprintln!("invalid preset code: {}", args[2]);
+        std::process::exit(1);
+    });
+    let mut use_fixed = false;
+    let mut num_colors = 0usize;
+    let mut is_aa = false;
+    let mut classify_prng = false;
+    let mut with_stroke = false;
+    let mut i = 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--fixed" => {
+                use_fixed = true;
+                i += 1;
+                num_colors = args.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+                    eprintln!("--fixed requires an integer k");
+                    std::process::exit(1);
+                });
+            }
+            "--aa" => is_aa = true,
+            "--classify-prng" => classify_prng = true,
+            "--stroke" => with_stroke = true,
+            other => {
+                eprintln!("unknown flag: {other}");
+                std::process::exit(1);
+            }
+        }
+        i += 1;
+    }
+
+    let (w, h, bgra) = read_bgra_with_header(in_path).unwrap_or_else(|| {
+        eprintln!("failed to read BGRA with header: {}", in_path.display());
+        std::process::exit(1);
+    });
+    let t0 = std::time::Instant::now();
+    let mut engine = VectorEngine::default();
+    engine.load_bgra(&bgra, w, h);
+    if with_stroke {
+        engine.exporter_settings.shape_stroking_mode = 0;
+    }
+    engine.run_pipeline_with_preset(use_fixed, num_colors, is_aa, preset_code, classify_prng);
+    let svg = engine.export_svg_string();
+    let elapsed = t0.elapsed();
+    if let Err(e) = fs::write(out_path, svg.as_bytes()) {
+        eprintln!("failed to write {}: {e}", out_path.display());
+        std::process::exit(1);
+    }
+    println!(
+        "ok {}x{} preset={} fixed={} k={} aa={} shapes={} nodes={} palette={} svg={}B time={:.2?}",
+        w,
+        h,
+        preset_code,
+        use_fixed,
+        num_colors,
+        is_aa,
+        engine.vector_image.regions.len(),
+        engine.vector_image.nodes.len(),
+        engine.palette.len(),
+        svg.len(),
+        elapsed
+    );
 }
 
 fn read_bgra_with_header(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
