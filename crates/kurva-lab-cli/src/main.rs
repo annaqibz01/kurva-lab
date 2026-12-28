@@ -5,7 +5,7 @@ use std::path::Path;
 
 use kurva_lab_color::DetailLevel;
 use kurva_lab_core::VmColor;
-use kurva_lab_engine::VectorEngine;
+use kurva_lab_engine::{EngineMode, VectorEngine};
 use kurva_lab_parity::{
     FixtureMetrics, ParityResult, ScoreVerdict, check_topology, compare_bytes,
     compute_visual_metrics, score_against_baseline,
@@ -77,7 +77,7 @@ fn run_classify(args: &[String]) {
 fn run_single_image(args: &[String]) {
     if args.len() < 3 {
         eprintln!(
-            "usage: kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--stroke]"
+            "usage: kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--engine v1|v2] [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--no-stack] [--stroke] [--no-stroke] [--stroke-width <w>]"
         );
         std::process::exit(1);
     }
@@ -92,15 +92,30 @@ fn run_single_image(args: &[String]) {
             std::process::exit(1);
         })
     };
+    let mut engine_mode = EngineMode::LegacyV1_1;
     let mut detail_override: Option<DetailLevel> = None;
     let mut use_fixed = false;
     let mut num_colors = 0usize;
     let mut is_aa = false;
     let mut classify_prng = false;
+    let mut no_stack = false;
     let mut with_stroke = false;
+    let mut no_stroke = false;
+    let mut stroke_width_override: Option<f64> = None;
     let mut i = 3;
     while i < args.len() {
         match args[i].as_str() {
+            "--engine" => {
+                i += 1;
+                engine_mode = match args.get(i).map(|s| s.to_ascii_lowercase()).as_deref() {
+                    Some("v1") | Some("v1.1") | Some("legacy") => EngineMode::LegacyV1_1,
+                    Some("v2") | Some("graph") => EngineMode::VectorGraphV2,
+                    _ => {
+                        eprintln!("--engine requires v1|v2");
+                        std::process::exit(1);
+                    }
+                };
+            }
             "--detail" => {
                 i += 1;
                 detail_override = match args.get(i).map(|s| s.to_ascii_lowercase()).as_deref() {
@@ -123,7 +138,25 @@ fn run_single_image(args: &[String]) {
             }
             "--aa" => is_aa = true,
             "--classify-prng" => classify_prng = true,
-            "--stroke" => with_stroke = true,
+            "--no-stack" => no_stack = true,
+            "--stroke" => {
+                with_stroke = true;
+                no_stroke = false;
+            }
+            "--no-stroke" => {
+                no_stroke = true;
+                with_stroke = false;
+            }
+            "--stroke-width" => {
+                with_stroke = true;
+                no_stroke = false;
+                i += 1;
+                stroke_width_override =
+                    args.get(i).and_then(|s| s.parse::<f64>().ok()).or_else(|| {
+                        eprintln!("--stroke-width requires a float value");
+                        std::process::exit(1);
+                    });
+            }
             other => {
                 eprintln!("unknown flag: {other}");
                 std::process::exit(1);
@@ -137,10 +170,26 @@ fn run_single_image(args: &[String]) {
         std::process::exit(1);
     });
     let t0 = std::time::Instant::now();
-    let mut engine = VectorEngine::default();
+    let mut engine = VectorEngine {
+        engine_mode,
+        ..Default::default()
+    };
     engine.load_bgra(&bgra, w, h);
-    if with_stroke {
+    if engine_mode == EngineMode::VectorGraphV2 {
+        engine.exporter_settings.use_z_order_stacking = !no_stack;
+        if no_stroke {
+            engine.exporter_settings.shape_stroking_mode = 1;
+        } else {
+            engine.exporter_settings.shape_stroking_mode = 0;
+            engine.exporter_settings.stroke_round_join = true;
+            // `0.0` triggers resolution-adaptive stroke width in `export_svg`.
+            engine.exporter_settings.stroke_width = stroke_width_override.unwrap_or(0.0);
+        }
+    } else if with_stroke {
         engine.exporter_settings.shape_stroking_mode = 0;
+        if let Some(sw) = stroke_width_override {
+            engine.exporter_settings.stroke_width = sw;
+        }
     }
     let (used_preset, used_fixed, used_k, used_aa) = if is_auto {
         let cls = engine.run_auto(&ext, detail_override);
@@ -437,16 +486,40 @@ fn rasterize_svg_bgra(svg: &str, w: usize, h: usize, tag: &str) -> Option<Vec<u8
     Some(bgra)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn measure_fixture(
     name: &str,
     path: &Path,
     preset_override: Option<(bool, usize, bool, usize, bool)>,
     flatten_white: bool,
+    engine_mode: EngineMode,
+    no_stack: bool,
+    with_stroke: bool,
+    no_stroke: bool,
+    stroke_width_override: Option<f64>,
 ) -> Option<FixtureMetrics> {
     let (w, h, bgra, ext) = load_input_image(path)?;
     let t0 = std::time::Instant::now();
-    let mut eng = VectorEngine::default();
+    let mut eng = VectorEngine {
+        engine_mode,
+        ..Default::default()
+    };
     eng.load_bgra(&bgra, w, h);
+    if engine_mode == EngineMode::VectorGraphV2 {
+        eng.exporter_settings.use_z_order_stacking = !no_stack;
+        if no_stroke {
+            eng.exporter_settings.shape_stroking_mode = 1;
+        } else {
+            eng.exporter_settings.shape_stroking_mode = 0;
+            eng.exporter_settings.stroke_round_join = true;
+            eng.exporter_settings.stroke_width = stroke_width_override.unwrap_or(0.0);
+        }
+    } else if with_stroke {
+        eng.exporter_settings.shape_stroking_mode = 0;
+        if let Some(sw) = stroke_width_override {
+            eng.exporter_settings.stroke_width = sw;
+        }
+    }
     if flatten_white {
         eng.settings.transparency_mode = 2;
         eng.settings.background_color = VmColor::new(1.0, 1.0, 1.0, 1.0);
@@ -461,6 +534,16 @@ fn measure_fixture(
     let time_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let topo = check_topology(&eng.vector_image);
+    let graph_ok = match &eng.vector_graph {
+        Some(g) => {
+            let gr = g.validate_watertight();
+            if !gr.ok {
+                eprintln!("warn: graph watertight check failed for {name}: {gr:?}");
+            }
+            gr.ok
+        }
+        None => true,
+    };
     let mut src_bgra = Vec::with_capacity(w * h * 4);
     for px in eng.work_img.data() {
         src_bgra.extend_from_slice(&px.d);
@@ -489,7 +572,7 @@ fn measure_fixture(
         curves: eng.vector_image.bezier_curves.len(),
         svg_bytes: svg.len(),
         palette_colors: eng.palette.len(),
-        topology_ok: topo.ok,
+        topology_ok: topo.ok && graph_ok,
         psnr_db: vis.psnr_db,
         ssim: vis.ssim,
         mean_oklab_de: vis.mean_oklab_de,
@@ -501,6 +584,11 @@ fn run_score(args: &[String]) {
     let mut baseline_path = Path::new("benchmarks/v1.1_baseline.tsv").to_path_buf();
     let mut save_path: Option<std::path::PathBuf> = None;
     let mut extra_paths: Vec<std::path::PathBuf> = Vec::new();
+    let mut engine_mode = EngineMode::LegacyV1_1;
+    let mut no_stack = false;
+    let mut with_stroke = false;
+    let mut no_stroke = false;
+    let mut stroke_width_override: Option<f64> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -524,6 +612,36 @@ fn run_score(args: &[String]) {
                     extra_paths.push(p.into());
                 }
             }
+            "--engine" => {
+                i += 1;
+                engine_mode = match args.get(i).map(|s| s.to_ascii_lowercase()).as_deref() {
+                    Some("v1") | Some("v1.1") | Some("legacy") => EngineMode::LegacyV1_1,
+                    Some("v2") | Some("graph") => EngineMode::VectorGraphV2,
+                    _ => {
+                        eprintln!("--engine requires v1|v2");
+                        std::process::exit(1);
+                    }
+                };
+            }
+            "--no-stack" => no_stack = true,
+            "--stroke" => {
+                with_stroke = true;
+                no_stroke = false;
+            }
+            "--no-stroke" => {
+                no_stroke = true;
+                with_stroke = false;
+            }
+            "--stroke-width" => {
+                with_stroke = true;
+                no_stroke = false;
+                i += 1;
+                stroke_width_override =
+                    args.get(i).and_then(|s| s.parse::<f64>().ok()).or_else(|| {
+                        eprintln!("--stroke-width requires a float value");
+                        std::process::exit(1);
+                    });
+            }
             other => {
                 eprintln!("unknown flag for score: {other}");
                 std::process::exit(1);
@@ -535,7 +653,14 @@ fn run_score(args: &[String]) {
     type PresetOverride = (bool, usize, bool, usize, bool);
     type FixtureSpec = (String, std::path::PathBuf, Option<PresetOverride>, bool);
 
-    let ref_inputs = Path::new(".refs/vector-machine-re/wine_test/inputs");
+    let ref_inputs = {
+        let local = Path::new(".refs/vector-machine-re/wine_test/inputs");
+        if local.exists() {
+            local.to_path_buf()
+        } else {
+            Path::new("../vector-machine-re/wine_test/inputs").to_path_buf()
+        }
+    };
     let mut fixtures: Vec<FixtureSpec> = vec![
         (
             "logo_sharp".into(),
@@ -589,7 +714,17 @@ fn run_score(args: &[String]) {
             eprintln!("skip missing fixture: {}", path.display());
             continue;
         }
-        if let Some(m) = measure_fixture(name, path, *cfg, *flat) {
+        if let Some(m) = measure_fixture(
+            name,
+            path,
+            *cfg,
+            *flat,
+            engine_mode,
+            no_stack,
+            with_stroke,
+            no_stroke,
+            stroke_width_override,
+        ) {
             measured.push(m);
         }
     }

@@ -158,6 +158,14 @@ pub struct ExporterSettings {
     pub shape_stroking_mode: i32,
     pub dxf_mode: i32,
     pub is_background_shape: Vec<bool>,
+    /// When `true`, emit SVG paths in deterministic non-semantic z-order
+    /// (bottom-to-top) without cutting compound holes inside parent shapes.
+    pub use_z_order_stacking: bool,
+    /// Stroke width used when `shape_stroking_mode == 0`
+    /// (`0.09375` matches legacy `v1.1`; `0.35` is recommended for dark-canvas viewers).
+    pub stroke_width: f64,
+    /// When `true`, add `stroke-linejoin="round"` on stroked SVG paths.
+    pub stroke_round_join: bool,
 }
 
 impl Default for ExporterSettings {
@@ -168,6 +176,9 @@ impl Default for ExporterSettings {
             shape_stroking_mode: 1,
             dxf_mode: 2,
             is_background_shape: Vec::new(),
+            use_z_order_stacking: false,
+            stroke_width: 0.09375,
+            stroke_round_join: false,
         }
     }
 }
