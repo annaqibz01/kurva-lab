@@ -6,11 +6,17 @@ use kurva_lab_core::{Array2, Color4, Palette, PixelSegment, PixelSegmentation, o
 const OKLAB_VAR_SCALE: f64 = 5.0;
 
 fn preconvert_image_colors(img: &Array2<Color4<u8>>) -> Vec<[f32; 4]> {
-    let mut out = Vec::with_capacity(img.len());
-    for &px in img.data() {
-        out.push(oklab::bgra_u8_to_oklaba_f32(px));
+    let data = img.data();
+    if data.len() >= 65_536 {
+        use rayon::prelude::*;
+        data.par_iter()
+            .map(|&px| oklab::bgra_u8_to_oklaba_f32(px))
+            .collect()
+    } else {
+        data.iter()
+            .map(|&px| oklab::bgra_u8_to_oklaba_f32(px))
+            .collect()
     }
-    out
 }
 
 /// Configuration parameters for `PixelSegmenter` loaded from `EP_*.txt`.
@@ -572,16 +578,17 @@ impl Ord for RagEdge {
 /// 1. Merges the globally lowest Ward-cost neighbor pair while `cost < lam_fin`.
 /// 2. Merges any remaining specks (`cnt < min_px`) into their perceptually closest neighbor.
 fn run_rag_merge(st: &mut ExactSegState, lam_fin: f32, min_px: usize, spw: f32, spp: f32) {
-    use std::collections::{BTreeSet, BinaryHeap};
+    use std::collections::BinaryHeap;
 
     let n_seg = (st.max_id + 1).max(0) as usize;
     if n_seg <= 1 {
         return;
     }
 
-    let mut adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n_seg];
+    // Collect raw directed-normalized pairs, sort & dedup once (avoids BTreeSet node churn).
     let w = st.w;
     let h = st.h;
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
     for y in 0..h {
         let row = y * w;
         let has_down = y + 1 < h;
@@ -596,47 +603,48 @@ fn run_rag_merge(st: &mut ExactSegState, lam_fin: f32, min_px: usize, spw: f32, 
                 let b = st.map[k + 1];
                 if b >= 0 && (b as usize) < n_seg && b != a {
                     let bu = b as usize;
-                    adj[au].insert(bu);
-                    adj[bu].insert(au);
+                    pairs.push(if au < bu { (au, bu) } else { (bu, au) });
                 }
             }
             if has_down {
                 let b = st.map[k + w];
                 if b >= 0 && (b as usize) < n_seg && b != a {
                     let bu = b as usize;
-                    adj[au].insert(bu);
-                    adj[bu].insert(au);
+                    pairs.push(if au < bu { (au, bu) } else { (bu, au) });
                 }
             }
         }
     }
+    pairs.sort_unstable();
+    pairs.dedup();
+
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n_seg];
+    for &(u, v) in &pairs {
+        adj[u].push(v);
+        adj[v].push(u);
+    }
 
     let mut alive: Vec<bool> = (0..n_seg).map(|i| st.cnt[i] > 0).collect();
     let mut ver = vec![0u32; n_seg];
-    let mut heap = BinaryHeap::new();
+    let mut heap = BinaryHeap::with_capacity(pairs.len());
 
-    for (u, nbs) in adj.iter().enumerate() {
-        if !alive[u] {
-            continue;
-        }
-        for &v in nbs {
-            if v > u && alive[v] {
-                let cost = compute_merge_metric(st.cnt[u], st.sum[u], st.cnt[v], st.sum[v], spw, spp);
-                if cost.is_finite() && cost < lam_fin {
-                    heap.push(RagEdge {
-                        cost,
-                        u,
-                        v,
-                        vu: 0,
-                        vv: 0,
-                    });
-                }
+    for &(u, v) in &pairs {
+        if alive[u] && alive[v] {
+            let cost = compute_merge_metric(st.cnt[u], st.sum[u], st.cnt[v], st.sum[v], spw, spp);
+            if cost.is_finite() && cost < lam_fin {
+                heap.push(RagEdge {
+                    cost,
+                    u,
+                    v,
+                    vu: 0,
+                    vv: 0,
+                });
             }
         }
     }
 
     let absorb = |st: &mut ExactSegState,
-                  adj: &mut [BTreeSet<usize>],
+                  adj: &mut [Vec<usize>],
                   alive: &mut [bool],
                   ver: &mut [u32],
                   a: usize,
@@ -653,14 +661,22 @@ fn run_rag_merge(st: &mut ExactSegState, lam_fin: f32, min_px: usize, spw: f32, 
         ver[keep] = ver[keep].wrapping_add(1);
 
         let moved = std::mem::take(&mut adj[drop]);
+        if let Ok(pos) = adj[keep].binary_search(&drop) {
+            adj[keep].remove(pos);
+        }
         for nb in moved {
-            adj[nb].remove(&drop);
+            if let Ok(pos) = adj[nb].binary_search(&drop) {
+                adj[nb].remove(pos);
+            }
             if nb != keep && alive[nb] {
-                adj[keep].insert(nb);
-                adj[nb].insert(keep);
+                if let Err(pos) = adj[keep].binary_search(&nb) {
+                    adj[keep].insert(pos, nb);
+                }
+                if let Err(pos) = adj[nb].binary_search(&keep) {
+                    adj[nb].insert(pos, keep);
+                }
             }
         }
-        adj[keep].remove(&drop);
         keep
     };
 

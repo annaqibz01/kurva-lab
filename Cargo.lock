@@ -182,6 +182,7 @@ name = "kurva-lab-segment"
 version = "0.1.0"
 dependencies = [
  "kurva-lab-core",
+ "rayon",
 ]
 
 [[package]]

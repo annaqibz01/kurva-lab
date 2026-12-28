@@ -46,19 +46,56 @@ pub fn randomize_color() -> Color4<f32> {
     Color4::new(c0, c1, c2, 1.0_f32)
 }
 
-#[inline]
-fn next_local_f32(state: &mut u64) -> f32 {
-    // Deterministic LCG matching [0, 1) range for empty-cluster reseeding in parallel k-means.
-    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-    ((*state >> 40) as u32) as f32 * (1.0 / 16_777_216.0_f32)
-}
+/// Deterministic farthest-first `k-means++` seeding in Oklab `[L, a, b, alpha]` space.
+///
+/// Samples up to `8192` evenly spaced pixels so seeding stays O(1 ms) on megapixel images
+/// while reliably capturing rare high-contrast accent colors.
+fn seed_centers_kmeans_pp(
+    k: usize,
+    px: &[[f32; 4]],
+    weights: &[f32],
+    is_aa: bool,
+    peak_colors: &[Color4<u8>],
+) -> Vec<[f32; 4]> {
+    let n = px.len();
+    let mut centers = Vec::with_capacity(k);
+    if n == 0 || k == 0 {
+        return centers;
+    }
+    if let Some(&first_peak) = peak_colors.first() {
+        centers.push(oklab::bgra_f32_to_oklaba_f32(first_peak.to_f32()));
+    } else {
+        centers.push(px[0]);
+    }
+    if k == 1 {
+        return centers;
+    }
 
-#[inline]
-fn randomize_color_local(state: &mut u64) -> Color4<f32> {
-    let c2 = next_local_f32(state);
-    let c1 = next_local_f32(state);
-    let c0 = next_local_f32(state);
-    Color4::new(c0, c1, c2, 1.0_f32)
+    let step = (n / 8192).max(1);
+    let sample_len = n.div_ceil(step);
+    let mut min_d2 = vec![f32::MAX; sample_len];
+
+    for _ in 1..k {
+        let last = *centers.last().expect("centers non-empty");
+        let mut best_score = -1.0_f32;
+        let mut best_px = px[0];
+        for (si, slot) in min_d2.iter_mut().enumerate() {
+            let idx = si * step;
+            let cf = px[idx];
+            let d2 = oklab::oklaba_dist_sq_f32(cf, last);
+            if d2 < *slot {
+                *slot = d2;
+            }
+            let w = if is_aa { weights[idx].max(0.0) } else { 1.0_f32 };
+            let score = *slot * w;
+            if score > best_score {
+                best_score = score;
+                best_px = cf;
+            }
+        }
+        centers.push(best_px);
+    }
+    centers
 }
 
 fn preconvert_pixels_and_weights(
@@ -140,16 +177,8 @@ impl PaletteFinder {
             return (pal, 0.0);
         }
         let n = px.len();
-        let mut rng_state = seed;
-        let mut centers: Vec<[f32; 4]> = Vec::with_capacity(k);
-        for i in 0..k {
-            let c = if i < self.peak_colors.len() {
-                self.peak_colors[i].to_f32()
-            } else {
-                randomize_color_local(&mut rng_state)
-            };
-            centers.push(oklab::bgra_f32_to_oklaba_f32(c));
-        }
+        let _ = seed;
+        let mut centers = seed_centers_kmeans_pp(k, px, weights, is_aa, &self.peak_colors);
 
         let mut assign = vec![0usize; n];
         let mut sum_c = vec![[0.0_f64; 4]; k];
@@ -163,12 +192,18 @@ impl PaletteFinder {
             sum_c.fill([0.0; 4]);
 
             let mut sse = 0.0_f64;
+            let mut worst_d = -1.0_f32;
+            let mut worst_px = px[0];
             if is_aa {
                 for ((&cf, &wf), dst_assign) in px.iter().zip(weights.iter()).zip(assign.iter_mut())
                 {
                     let (best, best_d) = kurva_lab_core::simd::nearest_center_f32(cf, &centers);
                     *dst_assign = best;
                     sse += best_d as f64;
+                    if best_d > worst_d {
+                        worst_d = best_d;
+                        worst_px = cf;
+                    }
                     let w = wf as f64;
                     let sc = &mut sum_c[best];
                     sc[0] += w * cf[0] as f64;
@@ -182,6 +217,10 @@ impl PaletteFinder {
                     let (best, best_d) = kurva_lab_core::simd::nearest_center_f32(cf, &centers);
                     *dst_assign = best;
                     sse += best_d as f64;
+                    if best_d > worst_d {
+                        worst_d = best_d;
+                        worst_px = cf;
+                    }
                     let sc = &mut sum_c[best];
                     sc[0] += cf[0] as f64;
                     sc[1] += cf[1] as f64;
@@ -198,7 +237,7 @@ impl PaletteFinder {
             let mut max_diff = 0.0_f32;
             for i in 0..k {
                 let next_c = if sum_w[i] <= 0.0 {
-                    oklab::bgra_f32_to_oklaba_f32(randomize_color_local(&mut rng_state))
+                    worst_px
                 } else {
                     let inv = 1.0 / sum_w[i];
                     [
@@ -548,4 +587,32 @@ fn simplex_proj_err(cf: Color4<f32>, cols: &[Color4<f32>]) -> f64 {
         err += diff * diff;
     }
     err
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kmeans_pp_captures_rare_accent_color() {
+        let mut px = Vec::with_capacity(100);
+        let bg = oklab::bgra_u8_to_oklaba_f32(Color4::new(240, 240, 240, 255));
+        let bg2 = oklab::bgra_u8_to_oklaba_f32(Color4::new(235, 235, 235, 255));
+        let accent = oklab::bgra_u8_to_oklaba_f32(Color4::new(0, 0, 255, 255)); // bright red rare pixel
+        for i in 0..100 {
+            if i == 50 {
+                px.push(accent);
+            } else if i % 2 == 0 {
+                px.push(bg);
+            } else {
+                px.push(bg2);
+            }
+        }
+        let centers = seed_centers_kmeans_pp(2, &px, &[], false, &[Color4::new(240, 240, 240, 255)]);
+        assert_eq!(centers.len(), 2);
+        assert!(
+            oklab::oklaba_dist_sq_f32(centers[1], accent) < 1e-6,
+            "expected second seed to pick rare red accent"
+        );
+    }
 }
