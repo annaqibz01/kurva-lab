@@ -77,7 +77,7 @@ fn run_classify(args: &[String]) {
 fn run_single_image(args: &[String]) {
     if args.len() < 3 {
         eprintln!(
-            "usage: kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--engine v1|v2] [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--stroke]"
+            "usage: kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--engine v1|v2] [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--no-stack] [--stroke] [--no-stroke] [--stroke-width <w>]"
         );
         std::process::exit(1);
     }
@@ -98,7 +98,10 @@ fn run_single_image(args: &[String]) {
     let mut num_colors = 0usize;
     let mut is_aa = false;
     let mut classify_prng = false;
+    let mut no_stack = false;
     let mut with_stroke = false;
+    let mut no_stroke = false;
+    let mut stroke_width_override: Option<f64> = None;
     let mut i = 3;
     while i < args.len() {
         match args[i].as_str() {
@@ -135,7 +138,25 @@ fn run_single_image(args: &[String]) {
             }
             "--aa" => is_aa = true,
             "--classify-prng" => classify_prng = true,
-            "--stroke" => with_stroke = true,
+            "--no-stack" => no_stack = true,
+            "--stroke" => {
+                with_stroke = true;
+                no_stroke = false;
+            }
+            "--no-stroke" => {
+                no_stroke = true;
+                with_stroke = false;
+            }
+            "--stroke-width" => {
+                with_stroke = true;
+                no_stroke = false;
+                i += 1;
+                stroke_width_override =
+                    args.get(i).and_then(|s| s.parse::<f64>().ok()).or_else(|| {
+                        eprintln!("--stroke-width requires a float value");
+                        std::process::exit(1);
+                    });
+            }
             other => {
                 eprintln!("unknown flag: {other}");
                 std::process::exit(1);
@@ -154,11 +175,21 @@ fn run_single_image(args: &[String]) {
         ..Default::default()
     };
     engine.load_bgra(&bgra, w, h);
-    if with_stroke {
+    if engine_mode == EngineMode::VectorGraphV2 {
+        engine.exporter_settings.use_z_order_stacking = !no_stack;
+        if no_stroke {
+            engine.exporter_settings.shape_stroking_mode = 1;
+        } else {
+            engine.exporter_settings.shape_stroking_mode = 0;
+            engine.exporter_settings.stroke_round_join = true;
+            // `0.0` triggers resolution-adaptive stroke width in `export_svg`.
+            engine.exporter_settings.stroke_width = stroke_width_override.unwrap_or(0.0);
+        }
+    } else if with_stroke {
         engine.exporter_settings.shape_stroking_mode = 0;
-    } else if engine_mode == EngineMode::VectorGraphV2 {
-        // Explicit shared-boundary graph is watertight by construction: default no stroke.
-        engine.exporter_settings.shape_stroking_mode = 1;
+        if let Some(sw) = stroke_width_override {
+            engine.exporter_settings.stroke_width = sw;
+        }
     }
     let (used_preset, used_fixed, used_k, used_aa) = if is_auto {
         let cls = engine.run_auto(&ext, detail_override);
@@ -455,13 +486,17 @@ fn rasterize_svg_bgra(svg: &str, w: usize, h: usize, tag: &str) -> Option<Vec<u8
     Some(bgra)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn measure_fixture(
     name: &str,
     path: &Path,
     preset_override: Option<(bool, usize, bool, usize, bool)>,
     flatten_white: bool,
     engine_mode: EngineMode,
+    no_stack: bool,
     with_stroke: bool,
+    no_stroke: bool,
+    stroke_width_override: Option<f64>,
 ) -> Option<FixtureMetrics> {
     let (w, h, bgra, ext) = load_input_image(path)?;
     let t0 = std::time::Instant::now();
@@ -470,10 +505,20 @@ fn measure_fixture(
         ..Default::default()
     };
     eng.load_bgra(&bgra, w, h);
-    if with_stroke {
+    if engine_mode == EngineMode::VectorGraphV2 {
+        eng.exporter_settings.use_z_order_stacking = !no_stack;
+        if no_stroke {
+            eng.exporter_settings.shape_stroking_mode = 1;
+        } else {
+            eng.exporter_settings.shape_stroking_mode = 0;
+            eng.exporter_settings.stroke_round_join = true;
+            eng.exporter_settings.stroke_width = stroke_width_override.unwrap_or(0.0);
+        }
+    } else if with_stroke {
         eng.exporter_settings.shape_stroking_mode = 0;
-    } else if engine_mode == EngineMode::VectorGraphV2 {
-        eng.exporter_settings.shape_stroking_mode = 1;
+        if let Some(sw) = stroke_width_override {
+            eng.exporter_settings.stroke_width = sw;
+        }
     }
     if flatten_white {
         eng.settings.transparency_mode = 2;
@@ -540,7 +585,10 @@ fn run_score(args: &[String]) {
     let mut save_path: Option<std::path::PathBuf> = None;
     let mut extra_paths: Vec<std::path::PathBuf> = Vec::new();
     let mut engine_mode = EngineMode::LegacyV1_1;
+    let mut no_stack = false;
     let mut with_stroke = false;
+    let mut no_stroke = false;
+    let mut stroke_width_override: Option<f64> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -575,7 +623,25 @@ fn run_score(args: &[String]) {
                     }
                 };
             }
-            "--stroke" => with_stroke = true,
+            "--no-stack" => no_stack = true,
+            "--stroke" => {
+                with_stroke = true;
+                no_stroke = false;
+            }
+            "--no-stroke" => {
+                no_stroke = true;
+                with_stroke = false;
+            }
+            "--stroke-width" => {
+                with_stroke = true;
+                no_stroke = false;
+                i += 1;
+                stroke_width_override =
+                    args.get(i).and_then(|s| s.parse::<f64>().ok()).or_else(|| {
+                        eprintln!("--stroke-width requires a float value");
+                        std::process::exit(1);
+                    });
+            }
             other => {
                 eprintln!("unknown flag for score: {other}");
                 std::process::exit(1);
@@ -648,7 +714,17 @@ fn run_score(args: &[String]) {
             eprintln!("skip missing fixture: {}", path.display());
             continue;
         }
-        if let Some(m) = measure_fixture(name, path, *cfg, *flat, engine_mode, with_stroke) {
+        if let Some(m) = measure_fixture(
+            name,
+            path,
+            *cfg,
+            *flat,
+            engine_mode,
+            no_stack,
+            with_stroke,
+            no_stroke,
+            stroke_width_override,
+        ) {
             measured.push(m);
         }
     }

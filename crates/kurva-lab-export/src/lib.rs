@@ -5,6 +5,7 @@ pub mod dxf;
 pub mod eps;
 pub mod pdf;
 pub mod svg;
+pub mod z_order;
 
 use kurva_lab_core::{Color4, ExporterSettings, VectorImage};
 
@@ -12,7 +13,8 @@ pub use ai::export_ai;
 pub use dxf::export_dxf;
 pub use eps::export_eps;
 pub use pdf::export_pdf;
-pub use svg::export_svg;
+pub use svg::{adaptive_stroke_width, export_svg};
+pub use z_order::compute_non_semantic_z_order;
 
 /// Groups visible regions by RGBA color in **first-seen order** (matching `groupRegionsByColor()`).
 ///

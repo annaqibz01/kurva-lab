@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use kurva_lab_core::{Color4, CurveReference, ExporterSettings, Vec2, VectorImage};
 
-use crate::group_regions_by_color;
+use crate::{compute_non_semantic_z_order, group_regions_by_color};
 
 fn hex_rgb(c: Color4<u8>) -> String {
     format!("{:02x}{:02x}{:02x}", c.d[2], c.d[1], c.d[0])
@@ -14,7 +14,53 @@ fn hex_rgba(c: Color4<u8>) -> String {
     format!("{:02x}{:02x}{:02x}{:02x}", c.d[2], c.d[1], c.d[0], c.d[3])
 }
 
-/// Renders `vi` to an exact SVG 1.1 byte string (LF endings).
+/// Computes an adaptive same-color stroke width that seals SVG anti-aliasing
+/// conflation seams across desktop and mobile viewports without bloating tiny icons.
+///
+/// - Tiny assets (`min_dim <= 64`): `0.09375` (keeps 1px edges crisp)
+/// - Larger assets: `(min_dim / 900.0).clamp(0.35, 1.50)` (e.g. `1086px -> 1.207`)
+#[inline]
+pub fn adaptive_stroke_width(width: usize, height: usize) -> f64 {
+    let min_dim = width.min(height) as f64;
+    if min_dim <= 64.0 {
+        0.09375
+    } else {
+        (min_dim / 900.0).clamp(0.35, 1.50)
+    }
+}
+
+fn format_stroke_attrs(
+    rgb: &str,
+    settings: &ExporterSettings,
+    width: usize,
+    height: usize,
+) -> String {
+    if settings.shape_stroking_mode != 0 {
+        return String::new();
+    }
+    let effective_width = if settings.stroke_width <= 0.0 {
+        adaptive_stroke_width(width, height)
+    } else {
+        settings.stroke_width
+    };
+    let width_str = if (effective_width - 0.09375).abs() < 1e-12 {
+        "0.09375".to_string()
+    } else {
+        format!("{effective_width:.3}")
+    };
+    if settings.stroke_round_join {
+        format!(" stroke=\"#{rgb}\" stroke-width=\"{width_str}\" stroke-linejoin=\"round\"")
+    } else {
+        format!(" stroke=\"#{rgb}\" stroke-width=\"{width_str}\"")
+    }
+}
+
+/// Renders `vi` to an SVG 1.1 byte string (LF endings).
+///
+/// When `settings.use_z_order_stacking` is `false`, output is byte-identical
+/// to the legacy `v1.1` grouped writer. When `true`, regions are emitted
+/// bottom-to-top in deterministic non-semantic z-order as solid underlayers
+/// (no compound hole cutouts).
 pub fn export_svg(
     vi: &VectorImage,
     pt_size: (usize, usize),
@@ -29,29 +75,49 @@ pub fn export_svg(
         pt_size.0, pt_size.1, vi.width, vi.height
     );
 
-    let use_compound = settings.cake_stack_mode == 1 || settings.cake_stack_mode == 2;
-    let groups = group_regions_by_color(vi, settings, 10);
-    for (color, region_ids) in groups {
-        let _ = write!(out, "\n<g id=\"#{}\">", hex_rgba(color));
-        let rgb = hex_rgb(color);
-        let op = if color.d[3] > 250 {
-            "1.00".to_string()
-        } else {
-            format!("{:.2}", color.d[3] as f64 / 255.0)
-        };
-        for rid in region_ids {
-            if settings.shape_stroking_mode == 0 {
-                let _ = write!(
-                    out,
-                    "\n<path fill=\"#{rgb}\" stroke=\"#{rgb}\" stroke-width=\"0.09375\" opacity=\"{op}\" d=\""
-                );
+    if settings.use_z_order_stacking {
+        let order = compute_non_semantic_z_order(vi, settings, 10);
+        out.push_str("\n<g id=\"stacked\">");
+        for rid in order {
+            let color = vi.regions[rid].color;
+            let rgb = hex_rgb(color);
+            let op = if color.d[3] > 250 {
+                "1.00".to_string()
             } else {
-                let _ = write!(out, "\n<path fill=\"#{rgb}\" opacity=\"{op}\" d=\"");
-            }
-            emit_region_path(vi, rid, use_compound, &mut out);
+                format!("{:.2}", color.d[3] as f64 / 255.0)
+            };
+            let stroke_attrs = format_stroke_attrs(&rgb, settings, vi.width, vi.height);
+            let _ = write!(
+                out,
+                "\n<path fill=\"#{rgb}\"{stroke_attrs} opacity=\"{op}\" d=\""
+            );
+            // Solid underlayer: do not cut compound holes inside parent shapes.
+            emit_region_path(vi, rid, false, &mut out);
             out.push_str(" Z\" />");
         }
         out.push_str("\n</g>");
+    } else {
+        let use_compound = settings.cake_stack_mode == 1 || settings.cake_stack_mode == 2;
+        let groups = group_regions_by_color(vi, settings, 10);
+        for (color, region_ids) in groups {
+            let _ = write!(out, "\n<g id=\"#{}\">", hex_rgba(color));
+            let rgb = hex_rgb(color);
+            let op = if color.d[3] > 250 {
+                "1.00".to_string()
+            } else {
+                format!("{:.2}", color.d[3] as f64 / 255.0)
+            };
+            let stroke_attrs = format_stroke_attrs(&rgb, settings, vi.width, vi.height);
+            for rid in region_ids {
+                let _ = write!(
+                    out,
+                    "\n<path fill=\"#{rgb}\"{stroke_attrs} opacity=\"{op}\" d=\""
+                );
+                emit_region_path(vi, rid, use_compound, &mut out);
+                out.push_str(" Z\" />");
+            }
+            out.push_str("\n</g>");
+        }
     }
     out.push_str("\n</svg>\n");
     out
