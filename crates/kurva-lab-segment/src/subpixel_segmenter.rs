@@ -7,7 +7,7 @@
 //! - Beach splitting (`splitAndMergeBeaches`) and diagonal extrusions
 //! - Shadowing segment decision tree (`isProbablyShadowingSegment`)
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use kurva_lab_core::{
     Array2, Color4, NEIGHBORS8_I, NEIGHBORS8_J, Palette, PixelSegment, PixelSegmentation,
@@ -89,7 +89,7 @@ struct SubSeg {
     num_pixels: usize,
     sum_color: [f32; 4],
     palette_idx: i32,
-    boundary_pixels: BTreeSet<usize>,
+    boundary_pixels: HashSet<usize>,
     interior_count: usize,
     int_sum: [f32; 4],
     int_sum_sq: [f32; 4],

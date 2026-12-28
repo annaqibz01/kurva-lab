@@ -418,10 +418,17 @@ pub fn run_over_segmentation(
     let w = st.w;
     let h = st.h;
 
+    let mut row_active = vec![true; h];
+    let mut next_active = vec![false; h];
     for iter in 0..params.max_iterations {
+        next_active.fill(false);
         for y in 0..h {
-            let row = y * w;
             let has_down = y + 1 < h;
+            if !row_active[y] && !(has_down && row_active[y + 1]) {
+                continue;
+            }
+            let row = y * w;
+            let mut changed = false;
             for x in 0..w {
                 let k = row + x;
                 let mut s1 = st.id_of_compress(k) as usize;
@@ -434,24 +441,43 @@ pub fn run_over_segmentation(
                         )
                     {
                         s1 = st.id_of_compress(k) as usize;
+                        changed = true;
                     }
                 }
                 if has_down {
                     let k2 = k + w;
                     let s2 = st.id_of_compress(k2) as usize;
-                    if s2 != s1 {
-                        let _ = consider_pair(
+                    if s2 != s1
+                        && consider_pair(
                             &mut st, img, k, k2, s1, s2, cur_lam, lam_fin, loop_min, spw, spp,
-                        );
+                        )
+                    {
+                        changed = true;
                     }
+                }
+            }
+            if changed {
+                next_active[y] = true;
+                if y > 0 {
+                    next_active[y - 1] = true;
+                }
+                if has_down {
+                    next_active[y + 1] = true;
                 }
             }
         }
         if (iter + 1) % step_mod == 0 {
             st.update_statistics(img);
         }
+        let prev_lam = cur_lam;
         let nxt = cur_lam * lam_mult;
         cur_lam = if nxt <= lam_fin { nxt } else { lam_fin };
+        if cur_lam > prev_lam {
+            // When lambda rises, previously rejected boundary rows become eligible again.
+            row_active.fill(true);
+        } else {
+            std::mem::swap(&mut row_active, &mut next_active);
+        }
     }
 
     st.update_statistics(img);
