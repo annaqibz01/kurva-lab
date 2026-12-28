@@ -60,10 +60,12 @@ impl Palette {
     }
 
     pub fn find_closest_color_index(&self, c: Color4<f32>) -> (usize, f64) {
+        let target = crate::oklab::bgra_f32_to_oklaba_f32(c);
         let mut best_idx = 0;
         let mut best_d2 = f64::MAX;
         for (i, &p) in self.colors.iter().enumerate() {
-            let d2 = c.dist_sq_f64(p);
+            let d2 = crate::oklab::oklaba_dist_sq_f32(target, crate::oklab::bgra_f32_to_oklaba_f32(p))
+                as f64;
             if d2 < best_d2 {
                 best_d2 = d2;
                 best_idx = i;

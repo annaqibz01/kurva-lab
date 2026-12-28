@@ -1,7 +1,7 @@
 //! Palette finder (`palette_finder.cpp`) optimized with `f32` preconverted pixels,
 //! deterministic parallel `k = 2..=12` sweep, and fast fixed-`k` execution.
 
-use kurva_lab_core::{Array2, Color4, Palette, my_prng_vm};
+use kurva_lab_core::{Array2, Color4, Palette, my_prng_vm, oklab};
 use rayon::prelude::*;
 
 use crate::edge_image::{ColorHistogram, EdgeImage};
@@ -67,15 +67,9 @@ fn preconvert_pixels_and_weights(
     is_aa: bool,
 ) -> (Vec<[f32; 4]>, Vec<f32>) {
     let n = img.len();
-    let inv255 = 1.0_f32 / 255.0_f32;
     let mut px = Vec::with_capacity(n);
-    for c in img.data() {
-        px.push([
-            c.d[0] as f32 * inv255,
-            c.d[1] as f32 * inv255,
-            c.d[2] as f32 * inv255,
-            c.d[3] as f32 * inv255,
-        ]);
+    for &c in img.data() {
+        px.push(oklab::bgra_u8_to_oklaba_f32(c));
     }
     let weights = if is_aa {
         (0..n).map(|k| edge.get_edge_weight(k) as f32).collect()
@@ -119,7 +113,15 @@ impl PaletteFinder {
         is_aa: bool,
     ) -> (Palette, f64) {
         let (px, weights) = preconvert_pixels_and_weights(img, edge, is_aa);
-        self.run_kmeans_preconverted(k, img, &px, &weights, is_aa, true, 0x9E37_79B9_7F4A_7C15 ^ (k as u64))
+        self.run_kmeans_preconverted(
+            k,
+            img,
+            &px,
+            &weights,
+            is_aa,
+            true,
+            0x9E37_79B9_7F4A_7C15 ^ (k as u64),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -146,7 +148,7 @@ impl PaletteFinder {
             } else {
                 randomize_color_local(&mut rng_state)
             };
-            centers.push(c.d);
+            centers.push(oklab::bgra_f32_to_oklaba_f32(c));
         }
 
         let mut assign = vec![0usize; n];
@@ -196,7 +198,7 @@ impl PaletteFinder {
             let mut max_diff = 0.0_f32;
             for i in 0..k {
                 let next_c = if sum_w[i] <= 0.0 {
-                    randomize_color_local(&mut rng_state).d
+                    oklab::bgra_f32_to_oklaba_f32(randomize_color_local(&mut rng_state))
                 } else {
                     let inv = 1.0 / sum_w[i];
                     [
@@ -214,15 +216,7 @@ impl PaletteFinder {
                 }
                 centers[i] = next_c;
             }
-            converged = max_diff < 0.01_f32;
-            if compute_cost && iter == 9 {
-                let mut final_sse = 0.0_f64;
-                for &cf in px {
-                    let (_, best_d) = kurva_lab_core::simd::nearest_center_f32(cf, &centers);
-                    final_sse += best_d as f64;
-                }
-                out_sse = final_sse;
-            }
+            converged = max_diff < 0.004_f32;
         }
 
         pal.reset(k);
@@ -230,13 +224,22 @@ impl PaletteFinder {
             if sum_w[i] == 0.0 {
                 pal.set_color_f32(i, Color4::new(0.0, 0.0, 0.0, 0.0));
             } else {
-                let uc = Color4 { d: centers[i] }.to_u8();
+                let uc = oklab::oklaba_f32_to_bgra_f32(centers[i]).to_u8();
                 pal.set_color_f32(i, uc.to_f32());
             }
         }
 
-        if compute_cost && is_aa {
-            out_sse = compute_aa_simplex_cost(img, &assign, &pal);
+        if compute_cost {
+            if is_aa {
+                out_sse = compute_aa_simplex_cost(img, &assign, &pal);
+            } else {
+                // Keep candidate_sse / palette_cost on the sRGB scale expected by the classifier.
+                let mut srgb_sse = 0.0_f64;
+                for (&uc, &a) in img.data().iter().zip(assign.iter()) {
+                    srgb_sse += uc.to_f32().dist_sq_f64(pal.colors[a]);
+                }
+                out_sse = srgb_sse;
+            }
         }
         (pal, out_sse)
     }
@@ -359,7 +362,11 @@ impl PaletteFinder {
                 continue;
             }
             let mut cnt = vec![0.0_f64; pal.len()];
-            let pcols: Vec<[f32; 4]> = pal.colors.iter().map(|c| c.d).collect();
+            let pcols: Vec<[f32; 4]> = pal
+                .colors
+                .iter()
+                .map(|&c| oklab::bgra_f32_to_oklaba_f32(c))
+                .collect();
             for (p, &cf) in px.iter().enumerate() {
                 let (best, _) = kurva_lab_core::simd::nearest_center_f32(cf, &pcols);
                 cnt[best] += if is_aa { weights[p] as f64 } else { 1.0 };
