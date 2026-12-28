@@ -140,6 +140,9 @@ dependencies = [
 [[package]]
 name = "kurva-lab-parity"
 version = "0.1.0"
+dependencies = [
+ "kurva-lab-core",
+]
 
 [[package]]
 name = "kurva-lab-segment"

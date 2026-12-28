@@ -6,7 +6,10 @@ use std::path::Path;
 use kurva_lab_color::DetailLevel;
 use kurva_lab_core::VmColor;
 use kurva_lab_engine::VectorEngine;
-use kurva_lab_parity::{ParityResult, compare_bytes};
+use kurva_lab_parity::{
+    FixtureMetrics, ParityResult, ScoreVerdict, check_topology, compare_bytes,
+    compute_visual_metrics, score_against_baseline,
+};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -17,8 +20,9 @@ fn main() {
         }
         Some("classify") => run_classify(&args[2..]),
         Some("run") => run_single_image(&args[2..]),
+        Some("score") => run_score(&args[2..]),
         _ => println!(
-            "usage:\n  kurva-lab parity [--strict-crlf]\n  kurva-lab classify <input.(bgra|png|jpg|bmp)>\n  kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--stroke]"
+            "usage:\n  kurva-lab parity [--strict-crlf]\n  kurva-lab classify <input.(bgra|png|jpg|bmp)>\n  kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--stroke]\n  kurva-lab score [--baseline <path>] [--save-baseline <path>] [--extra <file>]"
         ),
     }
 }
@@ -398,4 +402,306 @@ fn run_parity_check(strict_crlf: bool) {
         "LF-normalized (PDF raw CRLF, EPS CreationDate masked)"
     };
     println!("parity summary [{mode}]: {passed}/{total} exact byte-for-byte matches");
+}
+
+fn rasterize_svg_bgra(svg: &str, w: usize, h: usize, tag: &str) -> Option<Vec<u8>> {
+    let tmp_dir = std::env::temp_dir();
+    let svg_path = tmp_dir.join(format!("kurva_score_{tag}.svg"));
+    let png_path = tmp_dir.join(format!("kurva_score_{tag}.png"));
+    fs::write(&svg_path, svg.as_bytes()).ok()?;
+    let status = std::process::Command::new("rsvg-convert")
+        .arg("-w")
+        .arg(w.to_string())
+        .arg("-h")
+        .arg(h.to_string())
+        .arg("-o")
+        .arg(&png_path)
+        .arg(&svg_path)
+        .status()
+        .ok()?;
+    let _ = fs::remove_file(&svg_path);
+    if !status.success() {
+        let _ = fs::remove_file(&png_path);
+        return None;
+    }
+    let rgba = image::open(&png_path).ok()?.to_rgba8();
+    let _ = fs::remove_file(&png_path);
+    if rgba.width() as usize != w || rgba.height() as usize != h {
+        return None;
+    }
+    let mut bgra = rgba.into_raw();
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Some(bgra)
+}
+
+fn measure_fixture(
+    name: &str,
+    path: &Path,
+    preset_override: Option<(bool, usize, bool, usize, bool)>,
+    flatten_white: bool,
+) -> Option<FixtureMetrics> {
+    let (w, h, bgra, ext) = load_input_image(path)?;
+    let t0 = std::time::Instant::now();
+    let mut eng = VectorEngine::default();
+    eng.load_bgra(&bgra, w, h);
+    if flatten_white {
+        eng.settings.transparency_mode = 2;
+        eng.settings.background_color = VmColor::new(1.0, 1.0, 1.0, 1.0);
+    }
+    let used_preset = if let Some((fixed, k, is_aa, preset_code, prng_pass)) = preset_override {
+        eng.run_pipeline_with_preset(fixed, k, is_aa, preset_code, prng_pass);
+        preset_code
+    } else {
+        eng.run_auto(&ext, None).preset_code()
+    };
+    let svg = eng.export_svg_string();
+    let time_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let topo = check_topology(&eng.vector_image);
+    let mut src_bgra = Vec::with_capacity(w * h * 4);
+    for px in eng.work_img.data() {
+        src_bgra.extend_from_slice(&px.d);
+    }
+    let vis = match rasterize_svg_bgra(&svg, w, h, name) {
+        Some(ren) => compute_visual_metrics(&src_bgra, &ren, w, h),
+        None => {
+            eprintln!("warn: rsvg-convert failed for {name}, visual metrics set to 0");
+            kurva_lab_parity::VisualMetrics {
+                mse: 0.0,
+                psnr_db: 0.0,
+                ssim: 0.0,
+                mean_oklab_de: 0.0,
+            }
+        }
+    };
+
+    Some(FixtureMetrics {
+        name: name.to_string(),
+        width: w,
+        height: h,
+        preset: used_preset,
+        time_ms,
+        shapes: eng.vector_image.regions.len(),
+        nodes: eng.vector_image.nodes.len(),
+        curves: eng.vector_image.bezier_curves.len(),
+        svg_bytes: svg.len(),
+        palette_colors: eng.palette.len(),
+        topology_ok: topo.ok,
+        psnr_db: vis.psnr_db,
+        ssim: vis.ssim,
+        mean_oklab_de: vis.mean_oklab_de,
+        mse: vis.mse,
+    })
+}
+
+fn run_score(args: &[String]) {
+    let mut baseline_path = Path::new("benchmarks/v1.1_baseline.tsv").to_path_buf();
+    let mut save_path: Option<std::path::PathBuf> = None;
+    let mut extra_paths: Vec<std::path::PathBuf> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--baseline" => {
+                i += 1;
+                if let Some(p) = args.get(i) {
+                    baseline_path = p.into();
+                }
+            }
+            "--save-baseline" => {
+                i += 1;
+                if let Some(p) = args.get(i) {
+                    save_path = Some(p.into());
+                } else {
+                    save_path = Some(baseline_path.clone());
+                }
+            }
+            "--extra" => {
+                i += 1;
+                if let Some(p) = args.get(i) {
+                    extra_paths.push(p.into());
+                }
+            }
+            other => {
+                eprintln!("unknown flag for score: {other}");
+                std::process::exit(1);
+            }
+        }
+        i += 1;
+    }
+
+    type PresetOverride = (bool, usize, bool, usize, bool);
+    type FixtureSpec = (String, std::path::PathBuf, Option<PresetOverride>, bool);
+
+    let ref_inputs = Path::new(".refs/vector-machine-re/wine_test/inputs");
+    let mut fixtures: Vec<FixtureSpec> = vec![
+        (
+            "logo_sharp".into(),
+            ref_inputs.join("logo_sharp.bgra"),
+            Some((true, 4, false, 2, false)),
+            false,
+        ),
+        (
+            "transparent".into(),
+            ref_inputs.join("transparent.bgra"),
+            Some((false, 0, false, 2, false)),
+            false,
+        ),
+        (
+            "transparent_flat".into(),
+            ref_inputs.join("transparent.bgra"),
+            Some((false, 0, false, 2, false)),
+            true,
+        ),
+        (
+            "tiny_edge".into(),
+            ref_inputs.join("tiny_edge.bgra"),
+            Some((false, 0, false, 2, false)),
+            false,
+        ),
+        (
+            "logo_aa".into(),
+            ref_inputs.join("logo_aa.bgra"),
+            Some((true, 3, true, 4, true)),
+            false,
+        ),
+        (
+            "photo_grad".into(),
+            ref_inputs.join("photo_grad.bgra"),
+            Some((false, 0, false, 7, true)),
+            false,
+        ),
+    ];
+    for ep in extra_paths {
+        let name = ep
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("extra")
+            .to_string();
+        fixtures.push((name, ep, None, false));
+    }
+
+    let mut measured = Vec::new();
+    for (name, path, cfg, flat) in &fixtures {
+        if !path.exists() {
+            eprintln!("skip missing fixture: {}", path.display());
+            continue;
+        }
+        if let Some(m) = measure_fixture(name, path, *cfg, *flat) {
+            measured.push(m);
+        }
+    }
+
+    if let Some(sp) = save_path {
+        if let Some(parent) = sp.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let mut out = String::new();
+        out.push_str("# kurva-lab frozen reference baseline (v1.1 = 100.0)\n");
+        out.push_str(FixtureMetrics::TSV_HEADER);
+        out.push('\n');
+        for m in &measured {
+            out.push_str(&m.to_tsv_line());
+            out.push('\n');
+        }
+        fs::write(&sp, out).unwrap();
+        println!(
+            "saved {} baseline fixtures to {}",
+            measured.len(),
+            sp.display()
+        );
+        println!(
+            "| fixture | time_ms | shapes | curves | svg_B | psnr_dB | ssim | oklab_dE | topo |"
+        );
+        println!("|---|---:|---:|---:|---:|---:|---:|---:|---|");
+        for m in &measured {
+            println!(
+                "| {} | {:.2} | {} | {} | {} | {:.2} | {:.4} | {:.5} | {} |",
+                m.name,
+                m.time_ms,
+                m.shapes,
+                m.curves,
+                m.svg_bytes,
+                m.psnr_db,
+                m.ssim,
+                m.mean_oklab_de,
+                if m.topology_ok { "OK" } else { "FAIL" }
+            );
+        }
+        return;
+    }
+
+    let base_text = fs::read_to_string(&baseline_path).unwrap_or_else(|e| {
+        eprintln!(
+            "failed to read baseline {}: {e} (run with --save-baseline first)",
+            baseline_path.display()
+        );
+        std::process::exit(1);
+    });
+    let mut base_map = std::collections::BTreeMap::new();
+    for line in base_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("name\t") {
+            continue;
+        }
+        if let Some(bm) = FixtureMetrics::from_tsv_line(trimmed) {
+            base_map.insert(bm.name.clone(), bm);
+        }
+    }
+
+    println!(
+        "| fixture | vis(40%) | eff(20%) | topo(20%) | perf(20%) | TOTAL | psnr_dB | svg_B | time_ms | verdict |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---|");
+    let mut sum_score = 0.0_f64;
+    let mut scored_count = 0usize;
+    let mut hard_fail = false;
+
+    for m in &measured {
+        if let Some(base) = base_map.get(&m.name) {
+            let sb = score_against_baseline(base, m);
+            if sb.verdict == ScoreVerdict::FailTopology {
+                hard_fail = true;
+            }
+            sum_score += sb.total_score;
+            scored_count += 1;
+            println!(
+                "| {} | {:.1} | {:.1} | {:.1} | {:.1} | **{:.1}** | {:.2} ({:+.2}) | {} ({:+}) | {:.2} | {} |",
+                m.name,
+                sb.visual_score,
+                sb.efficiency_score,
+                sb.topology_score,
+                sb.perf_score,
+                sb.total_score,
+                m.psnr_db,
+                m.psnr_db - base.psnr_db,
+                m.svg_bytes,
+                m.svg_bytes as isize - base.svg_bytes as isize,
+                m.time_ms,
+                sb.verdict.as_str()
+            );
+        } else {
+            println!(
+                "| {} | - | - | {} | - | (no baseline) | {:.2} | {} | {:.2} | NEW |",
+                m.name,
+                if m.topology_ok { "100.0" } else { "0.0" },
+                m.psnr_db,
+                m.svg_bytes,
+                m.time_ms
+            );
+        }
+    }
+    if scored_count > 0 {
+        println!(
+            "\noverall score vs {}: **{:.2}** ({scored_count} fixtures)",
+            baseline_path.display(),
+            sum_score / scored_count as f64
+        );
+    }
+    if hard_fail {
+        std::process::exit(1);
+    }
 }

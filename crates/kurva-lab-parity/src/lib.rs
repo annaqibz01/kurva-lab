@@ -1,4 +1,11 @@
-//! Byte-for-byte parity comparison utilities for validating ports against golden baselines.
+//! Byte-for-byte parity comparison and `v1.1`-anchored quality scoring utilities.
+
+pub mod scorer;
+
+pub use scorer::{
+    FixtureMetrics, ScoreBreakdown, ScoreVerdict, TopologyReport, VisualMetrics, check_topology,
+    compute_visual_metrics, score_against_baseline,
+};
 
 /// Result of comparing actual output bytes against an expected golden baseline.
 #[derive(Debug, Clone, PartialEq, Eq)]

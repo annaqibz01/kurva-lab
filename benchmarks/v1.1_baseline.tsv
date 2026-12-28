@@ -1,0 +1,8 @@
+# kurva-lab frozen reference baseline (v1.1 = 100.0)
+name	width	height	preset	time_ms	shapes	nodes	curves	svg_bytes	palette_colors	topology_ok	psnr_db	ssim	mean_oklab_de	mse
+logo_sharp	128	128	2	33.358	4	296	19	1684	4	true	32.1113	0.989920	0.001782	39.989655
+transparent	128	128	2	50.420	3	340	11	943	3	true	29.5101	0.960833	0.005450	72.789581
+transparent_flat	128	128	2	50.281	3	340	11	1292	3	true	33.5395	0.992494	0.001282	28.782318
+tiny_edge	16	16	2	1.475	3	36	16	1114	3	true	99.0000	1.000000	0.000000	0.000000
+logo_aa	128	128	4	200.788	5	764	29	2370	3	true	27.6226	0.964728	0.006570	112.414703
+photo_grad	128	128	7	174.749	104	3395	477	30004	104	true	25.3536	0.784781	0.029369	189.547470
