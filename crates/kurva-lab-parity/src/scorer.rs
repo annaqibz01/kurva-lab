@@ -98,37 +98,6 @@ pub struct VisualMetrics {
 }
 
 #[inline]
-fn srgb_to_linear(c: f64) -> f64 {
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-/// Converts BGRA `[0..255]` to Oklab `(L, a, b)`.
-#[inline]
-fn bgra_to_oklab(b: u8, g: u8, r: u8) -> (f64, f64, f64) {
-    let rl = srgb_to_linear(r as f64 / 255.0);
-    let gl = srgb_to_linear(g as f64 / 255.0);
-    let bl = srgb_to_linear(b as f64 / 255.0);
-
-    let l = 0.412_221_470_8 * rl + 0.536_332_536_3 * gl + 0.051_445_992_9 * bl;
-    let m = 0.211_903_498_2 * rl + 0.680_699_545_1 * gl + 0.107_396_956_6 * bl;
-    let s = 0.088_302_461_9 * rl + 0.281_718_837_6 * gl + 0.629_978_700_5 * bl;
-
-    let l_ = l.cbrt();
-    let m_ = m.cbrt();
-    let s_ = s.cbrt();
-
-    (
-        0.210_454_255_3 * l_ + 0.793_617_785_0 * m_ - 0.004_072_046_8 * s_,
-        1.977_998_495_1 * l_ - 2.428_592_205_0 * m_ + 0.450_593_709_9 * s_,
-        0.025_904_037_1 * l_ + 0.782_771_766_2 * m_ - 0.808_675_766_0 * s_,
-    )
-}
-
-#[inline]
 fn bgra_luma(b: u8, g: u8, r: u8) -> f64 {
     0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64
 }
@@ -159,8 +128,10 @@ pub fn compute_visual_metrics(
             let d = src_bgra[o + c] as f64 - ren_bgra[o + c] as f64;
             sq_err += d * d;
         }
-        let (l1, a1, b1) = bgra_to_oklab(src_bgra[o], src_bgra[o + 1], src_bgra[o + 2]);
-        let (l2, a2, b2) = bgra_to_oklab(ren_bgra[o], ren_bgra[o + 1], ren_bgra[o + 2]);
+        let (l1, a1, b1) =
+            kurva_lab_core::oklab::bgra_u8_to_oklab_f64(src_bgra[o], src_bgra[o + 1], src_bgra[o + 2]);
+        let (l2, a2, b2) =
+            kurva_lab_core::oklab::bgra_u8_to_oklab_f64(ren_bgra[o], ren_bgra[o + 1], ren_bgra[o + 2]);
         let dl = l1 - l2;
         let da = a1 - a2;
         let db = b1 - b2;

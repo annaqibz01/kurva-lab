@@ -3,6 +3,7 @@
 pub mod graph;
 pub mod linalg;
 pub mod math;
+pub mod oklab;
 pub mod presets;
 pub mod settings;
 pub mod simd;

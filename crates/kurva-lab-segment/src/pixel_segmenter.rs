@@ -1,8 +1,17 @@
 //! Pixel-level connected-component segmentation and exact Ward merging (`segmenters.cpp`).
 
-use kurva_lab_core::{
-    Array2, Color4, Palette, PixelSegment, PixelSegmentation,
-};
+use kurva_lab_core::{Array2, Color4, Palette, PixelSegment, PixelSegmentation, oklab};
+
+/// Empirical variance scale factor mapping sRGB `[0, 1]^4` thresholds onto Oklab `[L, a, b, alpha]`.
+const OKLAB_VAR_SCALE: f64 = 5.0;
+
+fn preconvert_image_colors(img: &Array2<Color4<u8>>) -> Vec<[f32; 4]> {
+    let mut out = Vec::with_capacity(img.len());
+    for &px in img.data() {
+        out.push(oklab::bgra_u8_to_oklaba_f32(px));
+    }
+    out
+}
 
 /// Configuration parameters for `PixelSegmenter` loaded from `EP_*.txt`.
 #[derive(Debug, Clone)]
@@ -36,7 +45,7 @@ impl Default for PixelSegmenterParams {
     }
 }
 
-/// Initializes `PixelSegmentation` from the closest palette index for each pixel.
+/// Initializes `PixelSegmentation` from the closest palette index for each pixel in Oklab space.
 pub fn init_pixel_segmentation(img: &Array2<Color4<u8>>, pal: &Palette) -> PixelSegmentation {
     let w = img.width();
     let h = img.height();
@@ -48,15 +57,24 @@ pub fn init_pixel_segmentation(img: &Array2<Color4<u8>>, pal: &Palette) -> Pixel
         return seg;
     }
 
+    let pcols: Vec<[f32; 4]> = pal
+        .colors
+        .iter()
+        .map(|&c| oklab::bgra_f32_to_oklaba_f32(c))
+        .collect();
     for k in 0..(w * h) {
-        let (idx, _) = pal.find_closest_color_index(img.data()[k].to_f32());
+        let lab = oklab::bgra_u8_to_oklaba_f32(img.data()[k]);
+        let (idx, _) = kurva_lab_core::simd::nearest_center_f32(lab, &pcols);
         seg.seg_map.map.data_mut()[k] = idx as i32;
     }
-    relabel_connected_components(&mut seg, img);
+    let colors = preconvert_image_colors(img);
+    let mut st = ExactSegState::from_segmentation(&seg);
+    st.update_statistics(&colors);
+    st.write_back(&mut seg);
     seg
 }
 
-/// Exact `QuadTree::preSegmentBlock` initializer matching `vm_controller.cpp:380-447`.
+/// Quadtree pre-segmentation initializer using perceptual Oklab variance.
 pub fn init_pixel_segmentation_quadtree(
     img: &Array2<Color4<u8>>,
     pal: &Palette,
@@ -72,7 +90,8 @@ pub fn init_pixel_segmentation_quadtree(
         return seg;
     }
 
-    let var_thresh = (lambda_pre as f32) as f64;
+    let colors = preconvert_image_colors(img);
+    let var_thresh = lambda_pre / OKLAB_VAR_SCALE;
     let mut next_id = (w * h) as i32;
 
     fn set_id(map: &mut [i32], w: usize, h: usize, x0: i32, y0: i32, sz: i32, next_id: &mut i32) {
@@ -88,7 +107,9 @@ pub fn init_pixel_segmentation_quadtree(
 
     #[allow(clippy::too_many_arguments)]
     fn compute_var(
-        img: &Array2<Color4<u8>>,
+        colors: &[[f32; 4]],
+        w: i32,
+        h: i32,
         map: &mut [i32],
         next_id: &mut i32,
         var_thresh: f64,
@@ -97,17 +118,15 @@ pub fn init_pixel_segmentation_quadtree(
         sz: i32,
         is_root: bool,
     ) -> ([f64; 4], [f64; 4], usize, f64) {
-        let w = img.width() as i32;
-        let h = img.height() as i32;
         if x0 < 0 || x0 >= w || y0 < 0 || y0 >= h {
             return ([0.0; 4], [0.0; 4], 0, 0.0);
         }
         if sz == 1 {
-            let p = *img.get(x0 as usize, y0 as usize);
+            let p = colors[x0 as usize + y0 as usize * w as usize];
             let mut s = [0.0_f64; 4];
             let mut s2 = [0.0_f64; 4];
             for c in 0..4 {
-                let v = p.d[c] as f64 * 0.003_921_568_627_450_98;
+                let v = p[c] as f64;
                 s[c] = v;
                 s2[c] = v * v;
             }
@@ -121,8 +140,18 @@ pub fn init_pixel_segmentation_quadtree(
         let mut cnt = 0usize;
         let mut child_var = [0.0_f64; 4];
         for q in 0..4 {
-            let (cs, cs2, cc, cv) =
-                compute_var(img, map, next_id, var_thresh, cx[q], cy[q], half, false);
+            let (cs, cs2, cc, cv) = compute_var(
+                colors,
+                w,
+                h,
+                map,
+                next_id,
+                var_thresh,
+                cx[q],
+                cy[q],
+                half,
+                false,
+            );
             for c in 0..4 {
                 s[c] += cs[c];
                 s2[c] += cs2[c];
@@ -158,7 +187,9 @@ pub fn init_pixel_segmentation_quadtree(
         let mut bx = 0usize;
         while bx < w {
             let _ = compute_var(
-                img,
+                &colors,
+                w as i32,
+                h as i32,
                 map,
                 &mut next_id,
                 var_thresh,
@@ -177,7 +208,9 @@ pub fn init_pixel_segmentation_quadtree(
             *v = k as i32;
         }
     }
-    relabel_connected_components(&mut seg, img);
+    let mut st = ExactSegState::from_segmentation(&seg);
+    st.update_statistics(&colors);
+    st.write_back(&mut seg);
     seg
 }
 
@@ -246,7 +279,7 @@ impl ExactSegState {
         self.redir_dirty = false;
     }
 
-    fn update_statistics(&mut self, img: &Array2<Color4<u8>>) {
+    fn update_statistics(&mut self, colors: &[[f32; 4]]) {
         self.flush_redirects();
         let w = self.w;
         let h = self.h;
@@ -297,19 +330,18 @@ impl ExactSegState {
         self.cnt.resize(sz, 0);
         self.sum.clear();
         self.sum.resize(sz, [0.0; 4]);
-        let img_data = img.data();
         for (k, &id) in self.map.iter().enumerate().take(n) {
             if id < 0 || id as usize >= sz {
                 continue;
             }
             let sid = id as usize;
             self.cnt[sid] += 1;
-            let px = img_data[k];
+            let px = colors[k];
             let s = &mut self.sum[sid];
-            s[0] += px.d[0] as f32 * 0.003_921_569_f32;
-            s[1] += px.d[1] as f32 * 0.003_921_569_f32;
-            s[2] += px.d[2] as f32 * 0.003_921_569_f32;
-            s[3] += px.d[3] as f32 * 0.003_921_569_f32;
+            s[0] += px[0];
+            s[1] += px[1];
+            s[2] += px[2];
+            s[3] += px[3];
         }
     }
 
@@ -324,13 +356,13 @@ impl ExactSegState {
         self.sum[s2] = [0.0; 4];
     }
 
-    fn swap_pixel(&mut self, img: &Array2<Color4<u8>>, k: usize, from: usize, to: usize) {
+    fn swap_pixel(&mut self, colors: &[[f32; 4]], k: usize, from: usize, to: usize) {
         self.map[k] = to as i32;
-        let px = img.data()[k];
+        let px = colors[k];
         self.cnt[to] += 1;
         self.cnt[from] = self.cnt[from].saturating_sub(1);
         for c in 0..4 {
-            let pf = px.d[c] as f32 * 0.003_921_569_f32;
+            let pf = px[c];
             self.sum[to][c] += pf;
             self.sum[from][c] -= pf;
         }
@@ -353,13 +385,18 @@ impl ExactSegState {
                     y_min: self.h,
                     ..PixelSegment::default()
                 };
-                for c in 0..4 {
-                    s.sum_color[c] = self.sum[id][c] as f64;
-                    s.mean_color.d[c] = if self.cnt[id] > 0 {
-                        self.sum[id][c] / self.cnt[id] as f32
-                    } else {
-                        0.0
-                    };
+                if self.cnt[id] > 0 {
+                    let inv = 1.0 / self.cnt[id] as f32;
+                    let avg = [
+                        self.sum[id][0] * inv,
+                        self.sum[id][1] * inv,
+                        self.sum[id][2] * inv,
+                        self.sum[id][3] * inv,
+                    ];
+                    s.mean_color = oklab::oklaba_f32_to_bgra_f32(avg);
+                    for c in 0..4 {
+                        s.sum_color[c] = s.mean_color.d[c] as f64 * self.cnt[id] as f64;
+                    }
                 }
                 if !pseg.palette.is_empty() && s.active {
                     let (pidx, _) = pseg.palette.find_closest_color_index(s.mean_color);
@@ -387,7 +424,7 @@ impl ExactSegState {
     }
 }
 
-/// Runs the exact `PixelSegmenter::overSegmentation` merge loop (`segmenters.cpp:441-574`).
+/// Runs Ward region merging and boundary pixel swapping in perceptual Oklab space.
 pub fn run_over_segmentation(
     pseg: &mut PixelSegmentation,
     img: &Array2<Color4<u8>>,
@@ -397,11 +434,13 @@ pub fn run_over_segmentation(
     if img.is_empty() || params.max_iterations == 0 {
         return;
     }
+    let colors = preconvert_image_colors(img);
     let mut st = ExactSegState::from_segmentation(pseg);
-    st.update_statistics(img);
+    st.update_statistics(&colors);
 
-    let lam_init = params.lambda_initial as f32;
-    let lam_fin = params.lambda_final as f32;
+    let lam_scale = 1.0 / OKLAB_VAR_SCALE as f32;
+    let lam_init = params.lambda_initial as f32 * lam_scale;
+    let lam_fin = params.lambda_final as f32 * lam_scale;
     let mut cur_lam = lam_init;
     let lam_mult = if lam_init > 0.0 && lam_fin > lam_init {
         ((lam_fin / lam_init) as f64).ln()
@@ -410,7 +449,7 @@ pub fn run_over_segmentation(
         0.0
     }
     .exp() as f32;
-    let spw = params.size_penalty_weight as f32;
+    let spw = params.size_penalty_weight as f32 * lam_scale;
     let spp = params.size_penalty_power as f32;
     let step_mod = params.num_iter_btwn_renum.max(1);
     let use_diag = params.use_over_seg_diag_extr && !is_aa;
@@ -437,7 +476,7 @@ pub fn run_over_segmentation(
                     let s2 = st.id_of_compress(k2) as usize;
                     if s2 != s1
                         && consider_pair(
-                            &mut st, img, k, k2, s1, s2, cur_lam, lam_fin, loop_min, spw, spp,
+                            &mut st, &colors, k, k2, s1, s2, cur_lam, lam_fin, loop_min, spw, spp,
                         )
                     {
                         s1 = st.id_of_compress(k) as usize;
@@ -449,7 +488,7 @@ pub fn run_over_segmentation(
                     let s2 = st.id_of_compress(k2) as usize;
                     if s2 != s1
                         && consider_pair(
-                            &mut st, img, k, k2, s1, s2, cur_lam, lam_fin, loop_min, spw, spp,
+                            &mut st, &colors, k, k2, s1, s2, cur_lam, lam_fin, loop_min, spw, spp,
                         )
                     {
                         changed = true;
@@ -467,7 +506,7 @@ pub fn run_over_segmentation(
             }
         }
         if (iter + 1) % step_mod == 0 {
-            st.update_statistics(img);
+            st.update_statistics(&colors);
         }
         let prev_lam = cur_lam;
         let nxt = cur_lam * lam_mult;
@@ -480,7 +519,7 @@ pub fn run_over_segmentation(
         }
     }
 
-    st.update_statistics(img);
+    st.update_statistics(&colors);
     if params.min_num_pixels > 0 {
         let min_px = params.min_num_pixels;
         for y in 0..h {
@@ -506,7 +545,7 @@ pub fn run_over_segmentation(
                 }
             }
         }
-        st.update_statistics(img);
+        st.update_statistics(&colors);
     }
     st.write_back(pseg);
 }
@@ -514,7 +553,7 @@ pub fn run_over_segmentation(
 #[allow(clippy::too_many_arguments)]
 fn consider_pair(
     st: &mut ExactSegState,
-    img: &Array2<Color4<u8>>,
+    colors: &[[f32; 4]],
     k1: usize,
     k2: usize,
     s1: usize,
@@ -530,41 +569,42 @@ fn consider_pair(
         st.merge_segments(s1, s2);
         return true;
     }
-    let inv2 = 255.0_f32 / st.cnt[s2] as f32;
-    let inv1 = 255.0_f32 / st.cnt[s1] as f32;
-    let p1 = img.data()[k1];
+    let inv2 = 1.0_f32 / st.cnt[s2] as f32;
+    let inv1 = 1.0_f32 / st.cnt[s1] as f32;
+    let p1 = colors[k1];
     let mut d12 = 0.0_f32;
     let mut d11 = 0.0_f32;
     for c in 0..4 {
-        let a = p1.d[c] as f32 - st.sum[s2][c] * inv2;
-        let b = p1.d[c] as f32 - inv1 * st.sum[s1][c];
+        let a = p1[c] - st.sum[s2][c] * inv2;
+        let b = p1[c] - inv1 * st.sum[s1][c];
         d12 += a * a;
         d11 += b * b;
     }
     if d12 < d11 {
-        st.swap_pixel(img, k1, s1, s2);
+        st.swap_pixel(colors, k1, s1, s2);
         return true;
     }
-    let p2 = img.data()[k2];
+    let p2 = colors[k2];
     let mut d21 = 0.0_f32;
     let mut d22 = 0.0_f32;
     for c in 0..4 {
-        let a = p2.d[c] as f32 - inv1 * st.sum[s1][c];
-        let b = p2.d[c] as f32 - st.sum[s2][c] * inv2;
+        let a = p2[c] - inv1 * st.sum[s1][c];
+        let b = p2[c] - st.sum[s2][c] * inv2;
         d21 += a * a;
         d22 += b * b;
     }
     if d21 < d22 {
-        st.swap_pixel(img, k2, s2, s1);
+        st.swap_pixel(colors, k2, s2, s1);
         return true;
     }
     false
 }
 
-/// Relabels 4-connected regions sequentially and updates segment statistics.
+/// Relabels 4-connected regions sequentially and updates segment statistics in Oklab space.
 pub fn relabel_connected_components(seg: &mut PixelSegmentation, img: &Array2<Color4<u8>>) {
+    let colors = preconvert_image_colors(img);
     let mut st = ExactSegState::from_segmentation(seg);
-    st.update_statistics(img);
+    st.update_statistics(&colors);
     st.write_back(seg);
 }
 
