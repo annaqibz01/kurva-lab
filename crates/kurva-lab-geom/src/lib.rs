@@ -19,7 +19,7 @@ pub use edge_smoother::{smooth_graph, smooth_graph_aa};
 pub use exact_gm::ExactGmEngine;
 pub use graph_builder::{
     build_vector_graph, materialize_to_vector_image, split_graph_at_corners,
-    sync_nodes_to_vector_image,
+    sync_nodes_to_vector_image, sync_positions_to_vector_image,
 };
 
 #[cfg(test)]

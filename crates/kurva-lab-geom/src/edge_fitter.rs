@@ -21,40 +21,56 @@ struct Frag {
     dirty: bool,
 }
 
+#[derive(Default)]
+struct FitScratch {
+    t: Vec<f64>,
+    pts: Vec<Vec2<f64>>,
+}
+
 fn compute_data_and_time(
     nodes: &[Node],
     chain: &[NodeId],
     s: usize,
     e: usize,
-) -> (Vec<f64>, Vec<Vec2<f64>>) {
+    scratch: &mut FitScratch,
+) {
+    scratch.t.clear();
+    scratch.pts.clear();
     if e <= s + 1 || e >= chain.len() {
-        return (Vec::new(), Vec::new());
+        return;
     }
     let k = e - s - 1;
     let p0 = nodes[chain[s].0 as usize].pos;
     let p3 = nodes[chain[e].0 as usize].pos;
-    let mut t_out = vec![0.0_f64; k];
-    let mut pts_out = vec![Vec2::new(0.0, 0.0); k];
+    scratch.t.reserve(k);
+    scratch.pts.reserve(k);
     for j in 0..k {
         let pt = nodes[chain[s + 1 + j].0 as usize].pos;
-        pts_out[j] = pt;
-        if j == 0 {
-            t_out[0] = pt.sub(p0).norm();
+        let len = if j == 0 {
+            pt.sub(p0).norm()
         } else {
-            t_out[j] = t_out[j - 1] + pt.sub(pts_out[j - 1]).norm();
-        }
+            scratch.t[j - 1] + pt.sub(scratch.pts[j - 1]).norm()
+        };
+        scratch.pts.push(pt);
+        scratch.t.push(len);
     }
-    let mut total_len = t_out[k - 1] + p3.sub(pts_out[k - 1]).norm();
+    let mut total_len = scratch.t[k - 1] + p3.sub(scratch.pts[k - 1]).norm();
     if total_len == 0.0 {
         total_len = 1.0;
     }
-    for t in &mut t_out {
-        *t /= total_len;
+    let inv_len = 1.0 / total_len;
+    for t in &mut scratch.t {
+        *t *= inv_len;
     }
-    (t_out, pts_out)
 }
 
-fn fit_subchain(nodes: &[Node], chain: &[NodeId], s: usize, e: usize) -> (CubicBezier2, f64) {
+fn fit_subchain(
+    nodes: &[Node],
+    chain: &[NodeId],
+    s: usize,
+    e: usize,
+    scratch: &mut FitScratch,
+) -> (CubicBezier2, f64) {
     let mut curve = CubicBezier2::default();
     if e <= s || e >= chain.len() {
         return (curve, 0.0);
@@ -62,7 +78,9 @@ fn fit_subchain(nodes: &[Node], chain: &[NodeId], s: usize, e: usize) -> (CubicB
     curve.cp[0] = nodes[chain[s].0 as usize].pos;
     curve.cp[3] = nodes[chain[e].0 as usize].pos;
 
-    let (t, pts) = compute_data_and_time(nodes, chain, s, e);
+    compute_data_and_time(nodes, chain, s, e, scratch);
+    let t = &scratch.t;
+    let pts = &scratch.pts;
     let k = pts.len();
     if k == 0 {
         return (curve, 0.0);
@@ -83,7 +101,7 @@ fn fit_subchain(nodes: &[Node], chain: &[NodeId], s: usize, e: usize) -> (CubicB
     }
     if k == 3 {
         let mut quad = QuadBezier2::default();
-        quad.fit_data_fixed_ends(&t, &pts, curve.cp[0], curve.cp[3]);
+        quad.fit_data_fixed_ends(t, pts, curve.cp[0], curve.cp[3]);
         curve.coeffs[0] = quad.coeffs[0];
         curve.coeffs[1] = quad.coeffs[1];
         curve.coeffs[2] = quad.coeffs[2];
@@ -92,14 +110,14 @@ fn fit_subchain(nodes: &[Node], chain: &[NodeId], s: usize, e: usize) -> (CubicB
         let sse: f64 = (0..k).map(|j| quad.eval(t[j]).sub(pts[j]).norm_sq()).sum();
         return (curve, sse);
     }
-    curve.fit_data_fixed_ends(&t, &pts, curve.cp[0], curve.cp[3]);
+    curve.fit_data_fixed_ends(t, pts, curve.cp[0], curve.cp[3]);
     let sse: f64 = (0..k).map(|j| curve.eval(t[j]).sub(pts[j]).norm_sq()).sum();
     (curve, sse)
 }
 
-fn frag_self_cost(nodes: &[Node], chain: &[NodeId], f: &mut Frag) -> f64 {
+fn frag_self_cost(nodes: &[Node], chain: &[NodeId], f: &mut Frag, scratch: &mut FitScratch) -> f64 {
     if f.dirty {
-        let (_, cost) = fit_subchain(nodes, chain, f.start, f.start + f.length);
+        let (_, cost) = fit_subchain(nodes, chain, f.start, f.start + f.length, scratch);
         f.cost = cost;
         f.dirty = false;
     }
@@ -112,19 +130,24 @@ fn frag_dislike(
     f: &mut Frag,
     ds: i32,
     de: i32,
+    scratch: &mut FitScratch,
 ) -> f64 {
-    let base = frag_self_cost(nodes, chain, f);
+    let base = frag_self_cost(nodes, chain, f, scratch);
     let ns = (f.start as i32 + ds).max(0) as usize;
     let ne = (f.start as i32 + f.length as i32 + de).clamp(0, chain.len() as i32 - 1) as usize;
     if ne <= ns {
         return 0.0;
     }
-    let (_, alt) = fit_subchain(nodes, chain, ns, ne);
+    let (_, alt) = fit_subchain(nodes, chain, ns, ne, scratch);
     let diff = base - alt;
     if ds < de { -diff } else { diff }
 }
 
-fn fit_single_edge(nodes: &[Node], edge: &SharedEdge, params: &BezierFitterParams) -> Vec<EdgePrimitive> {
+fn fit_single_edge(
+    nodes: &[Node],
+    edge: &SharedEdge,
+    params: &BezierFitterParams,
+) -> Vec<EdgePrimitive> {
     let chain = &edge.nodes;
     let len = chain.len();
     if len < 2 {
@@ -137,6 +160,7 @@ fn fit_single_edge(nodes: &[Node], edge: &SharedEdge, params: &BezierFitterParam
         }];
     }
 
+    let mut scratch = FitScratch::default();
     let span_len = len - 1;
     let mut frags: Vec<Frag> = (0..span_len)
         .map(|k| Frag {
@@ -163,18 +187,18 @@ fn fit_single_edge(nodes: &[Node], edge: &SharedEdge, params: &BezierFitterParam
         let mut f_idx = Some(0usize);
         while let Some(fi) = f_idx {
             let Some(f2i) = frags[fi].next else { break };
-            let c1 = frag_self_cost(nodes, chain, &mut frags[fi]);
-            let c2 = frag_self_cost(nodes, chain, &mut frags[f2i]);
+            let c1 = frag_self_cost(nodes, chain, &mut frags[fi], &mut scratch);
+            let c2 = frag_self_cost(nodes, chain, &mut frags[f2i], &mut scratch);
             let merged_end = frags[fi].start + frags[fi].length + frags[f2i].length;
-            let (_, cm) = fit_subchain(nodes, chain, frags[fi].start, merged_end);
+            let (_, cm) = fit_subchain(nodes, chain, frags[fi].start, merged_end, &mut scratch);
 
             if cm - (c1 + c2) < thresh {
                 frags[fi].length += frags[f2i].length;
                 frags[fi].next = frags[f2i].next;
                 frags[fi].dirty = true;
             } else if frags[fi].length > 1
-                && (frag_dislike(nodes, chain, &mut frags[f2i], -1, 0)
-                    - frag_dislike(nodes, chain, &mut frags[fi], 0, -1)
+                && (frag_dislike(nodes, chain, &mut frags[f2i], -1, 0, &mut scratch)
+                    - frag_dislike(nodes, chain, &mut frags[fi], 0, -1, &mut scratch)
                     < 0.0)
             {
                 frags[f2i].length += 1;
@@ -183,8 +207,8 @@ fn fit_single_edge(nodes: &[Node], edge: &SharedEdge, params: &BezierFitterParam
                 frags[fi].dirty = true;
                 frags[f2i].dirty = true;
             } else if frags[f2i].length > 1
-                && (frag_dislike(nodes, chain, &mut frags[fi], 0, 1)
-                    - frag_dislike(nodes, chain, &mut frags[f2i], 1, 0)
+                && (frag_dislike(nodes, chain, &mut frags[fi], 0, 1, &mut scratch)
+                    - frag_dislike(nodes, chain, &mut frags[f2i], 1, 0, &mut scratch)
                     < 0.0)
             {
                 frags[fi].length += 1;
@@ -215,7 +239,7 @@ fn fit_single_edge(nodes: &[Node], edge: &SharedEdge, params: &BezierFitterParam
                 end_node: en,
             });
         } else {
-            let (curve, _) = fit_subchain(nodes, chain, s, e);
+            let (curve, _) = fit_subchain(nodes, chain, s, e, &mut scratch);
             prims.push(EdgePrimitive::Cubic {
                 curve,
                 start_node: sn,

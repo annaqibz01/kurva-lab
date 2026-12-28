@@ -453,6 +453,17 @@ pub fn split_graph_at_corners(graph: &mut VectorGraph) -> usize {
     split_count
 }
 
+/// Fast path for `ExactGmEngine` probes: copies only node positions without
+/// recomputing region areas or touching node flags.
+#[inline]
+pub fn sync_positions_to_vector_image(graph: &VectorGraph, vi: &mut VectorImage) {
+    if vi.nodes.len() == graph.nodes.len() {
+        for (dst, src) in vi.nodes.iter_mut().zip(graph.nodes.iter()) {
+            dst.pos = src.pos;
+        }
+    }
+}
+
 /// Copies smoothed node positions and corner flags back from `graph` into `vi`.
 pub fn sync_nodes_to_vector_image(graph: &VectorGraph, vi: &mut VectorImage) {
     if vi.nodes.len() == graph.nodes.len() {

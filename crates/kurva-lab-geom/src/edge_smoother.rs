@@ -12,7 +12,9 @@ use crate::contour_smoother::{
     ContourSmootherParams, dot_gg, is_probably_punctured_node, node_displacement_sq,
 };
 use crate::exact_gm::ExactGmEngine;
-use crate::graph_builder::{split_graph_at_corners, sync_nodes_to_vector_image};
+use crate::graph_builder::{
+    split_graph_at_corners, sync_nodes_to_vector_image, sync_positions_to_vector_image,
+};
 
 struct GmCtx<'a> {
     gm: &'a mut ExactGmEngine,
@@ -82,14 +84,37 @@ fn sync_state_to_graph(graph: &mut VectorGraph, state: &mut [f64]) {
     }
 }
 
-/// Returns `true` if any face with significant initial area flipped sign (inverted).
-fn has_area_inversion(graph: &VectorGraph, init_areas: &[f64]) -> bool {
-    for (r, &a0) in init_areas.iter().enumerate() {
-        if a0.abs() < 0.5 {
+/// Computes signed areas for all faces in a **single pass** over `graph.edges`.
+fn compute_all_face_areas_fast(graph: &VectorGraph, out: &mut [f64]) {
+    out.fill(0.0);
+    for edge in &graph.edges {
+        let m = edge.nodes.len();
+        if m < 2 {
             continue;
         }
-        let a1 = graph.face_signed_area(r);
-        if a1 * a0 <= 0.0 {
+        let mut edge_sum = 0.0_f64;
+        for k in 0..(m - 1) {
+            let p0 = graph.nodes[edge.nodes[k].0 as usize].pos;
+            let p1 = graph.nodes[edge.nodes[k + 1].0 as usize].pos;
+            edge_sum += p0.x * p1.y - p1.x * p0.y;
+        }
+        if edge.right_face >= 0 && (edge.right_face as usize) < out.len() {
+            out[edge.right_face as usize] += edge_sum;
+        }
+        if edge.left_face >= 0 && (edge.left_face as usize) < out.len() {
+            out[edge.left_face as usize] -= edge_sum;
+        }
+    }
+    for a in out.iter_mut() {
+        *a *= 0.5;
+    }
+}
+
+/// Returns `true` if any face with `|initial_area| >= 0.5` flipped sign (inverted).
+fn has_area_inversion_fast(graph: &VectorGraph, init_areas: &[f64], area_buf: &mut [f64]) -> bool {
+    compute_all_face_areas_fast(graph, area_buf);
+    for (&a0, &a1) in init_areas.iter().zip(area_buf.iter()) {
+        if a0.abs() >= 0.5 && a1 * a0 <= 0.0 {
             return true;
         }
     }
@@ -307,7 +332,7 @@ fn find_potential_graph(
         }
         1 => {
             if let Some(ctx) = gm_ctx {
-                sync_nodes_to_vector_image(graph, vi);
+                sync_positions_to_vector_image(graph, vi);
                 tot += ctx.gm.find_potential_exact(vi, ctx.src, Some(ctx.seg_map));
             }
         }
@@ -466,7 +491,7 @@ fn find_gradient_graph(
         }
         1 => {
             if let Some(ctx) = gm_ctx {
-                sync_nodes_to_vector_image(graph, vi);
+                sync_positions_to_vector_image(graph, vi);
                 ctx.gm
                     .find_gradient_exact(vi, ctx.src, Some(ctx.seg_map), grad);
             }
@@ -596,9 +621,10 @@ fn smooth_graph_inner(
     if n_nodes < 1 {
         return;
     }
-    let init_areas: Vec<f64> = (0..graph.face_loops.len())
-        .map(|r| graph.face_signed_area(r))
-        .collect();
+    let n_faces = graph.face_loops.len();
+    let mut init_areas = vec![0.0_f64; n_faces];
+    compute_all_face_areas_fast(graph, &mut init_areas);
+    let mut area_buf = vec![0.0_f64; n_faces];
 
     let mut state = vec![0.0_f64; n_nodes * 2];
     let mut grad = vec![0.0_f64; n_nodes * 2];
@@ -619,6 +645,7 @@ fn smooth_graph_inner(
             graph,
             vi,
             &init_areas,
+            &mut area_buf,
             params,
             phase,
             &mut state,
@@ -640,6 +667,7 @@ fn run_cg_phase_graph(
     graph: &mut VectorGraph,
     vi: &mut VectorImage,
     init_areas: &[f64],
+    area_buf: &mut [f64],
     params: &ContourSmootherParams,
     phase: usize,
     state: &mut [f64],
@@ -664,25 +692,51 @@ fn run_cg_phase_graph(
         g_old_sq += grad[i] * grad[i];
     }
     let mut track_pot = cur_pot;
+    let mut cg_iter = 0i32;
+    let mut blind_avg_step = 0.0_f64;
 
     for iter in 0..opt.cg_max_iter.max(0) {
         let best_pot = track_pot;
-        if !matches!(opt.cg_line_search_type, 3 | 4) {
-            let (_, pot) = guarded_line_search(
-                graph,
-                vi,
-                init_areas,
-                params,
-                phase,
-                opt,
-                state,
-                dir,
-                backup,
-                cur_pot,
-                &mut eps,
-                gm_ctx.as_deref_mut(),
-            );
-            cur_pot = pot;
+        match opt.cg_line_search_type {
+            5 => {
+                cur_pot = blind_seeing_line_search_graph(
+                    graph,
+                    vi,
+                    init_areas,
+                    area_buf,
+                    params,
+                    phase,
+                    opt,
+                    state,
+                    dir,
+                    backup,
+                    cur_pot,
+                    &mut eps,
+                    iter,
+                    &mut cg_iter,
+                    &mut blind_avg_step,
+                    gm_ctx.as_deref_mut(),
+                );
+            }
+            3 | 4 => {}
+            _ => {
+                let (_, pot) = guarded_line_search(
+                    graph,
+                    vi,
+                    init_areas,
+                    area_buf,
+                    params,
+                    phase,
+                    opt,
+                    state,
+                    dir,
+                    backup,
+                    cur_pot,
+                    &mut eps,
+                    gm_ctx.as_deref_mut(),
+                );
+                cur_pot = pot;
+            }
         }
 
         let delta = best_pot - cur_pot;
@@ -726,15 +780,81 @@ fn run_cg_phase_graph(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn blind_seeing_line_search_graph(
+    graph: &mut VectorGraph,
+    vi: &mut VectorImage,
+    init_areas: &[f64],
+    area_buf: &mut [f64],
+    params: &ContourSmootherParams,
+    phase: usize,
+    opt: &OptimizerSettings,
+    state: &mut [f64],
+    dir: &[f64],
+    backup: &mut [f64],
+    mut cur_pot: f64,
+    eps: &mut f64,
+    iter: i32,
+    cg_iter: &mut i32,
+    blind_avg_step: &mut f64,
+    mut gm_ctx: Option<&mut GmCtx<'_>>,
+) -> f64 {
+    let cycle = (opt.cg_num_blind_steps + opt.cg_num_seeing_steps).max(1);
+    let pos = *cg_iter % cycle;
+    let f_old = cur_pot;
+    let max_dir = dir.iter().map(|d| d.abs()).fold(0.0_f64, f64::max);
+    if max_dir <= 1e-18 {
+        return cur_pot;
+    }
+    if pos >= opt.cg_num_seeing_steps && iter > 0 {
+        backup.copy_from_slice(state);
+        let mut h = *blind_avg_step;
+        if opt.cg_max_step_size > 0.0 {
+            let cap = opt.cg_max_step_size / max_dir;
+            h = h.clamp(-cap, cap);
+        }
+        let step = 0.8 * h;
+        for i in 0..state.len() {
+            state[i] += step * dir[i];
+        }
+        sync_state_to_graph(graph, state);
+        if !has_area_inversion_fast(graph, init_areas, area_buf) {
+            cur_pot = find_potential_graph(graph, vi, params, phase, gm_ctx.as_deref_mut());
+            if cur_pot <= f_old {
+                *cg_iter += 1;
+                return cur_pot;
+            }
+        }
+        state.copy_from_slice(backup);
+        sync_state_to_graph(graph, state);
+        cur_pot = f_old;
+        *cg_iter = 0;
+    }
+    let (prev_step, new_pot) = guarded_line_search(
+        graph, vi, init_areas, area_buf, params, phase, opt, state, dir, backup, cur_pot, eps,
+        gm_ctx,
+    );
+    if iter == 0 {
+        *blind_avg_step = prev_step;
+    } else {
+        let alpha = opt.cg_blind_blend_latest;
+        *blind_avg_step = (1.0 - alpha) * *blind_avg_step + alpha * prev_step;
+    }
+    *cg_iter += 1;
+    new_pot
+}
+
 /// Quadratic line search with explicit **fold-over / area-inversion guard**.
 ///
-/// Any candidate step that causes a non-degenerate face (`|initial_area| >= 0.5`)
-/// to invert its signed area is rejected via backtracking halving.
+/// Reuses the already-evaluated probe potentials (`f1`, `f2`, `f3`) directly
+/// when the winning step passes the single-pass area-inversion check, avoiding
+/// redundant `ExactGmEngine` evaluations. Only backtracks if an inversion occurs.
 #[allow(clippy::too_many_arguments)]
 fn guarded_line_search(
     graph: &mut VectorGraph,
     vi: &mut VectorImage,
     init_areas: &[f64],
+    area_buf: &mut [f64],
     params: &ContourSmootherParams,
     phase: usize,
     opt: &OptimizerSettings,
@@ -791,28 +911,52 @@ fn guarded_line_search(
             }
         }
 
-        let mut m = f0.min(f1);
-        let mut best_step = if f1 < f0 { h } else { 0.0 };
-        if f2 < m {
-            m = f2;
+        let mut best_pot = f0;
+        let mut best_step = 0.0;
+        if f1 < best_pot {
+            best_pot = f1;
+            best_step = h;
+        }
+        if f2 < best_pot {
+            best_pot = f2;
             best_step = 2.0 * h;
         }
-        if f3 < m {
+        if f3 < best_pot {
+            best_pot = f3;
             best_step = 2.0 * h + delta;
         }
 
-        // Backtracking fold-over / area-inversion guard.
+        if best_step == 0.0 {
+            state.copy_from_slice(backup);
+            sync_state_to_graph(graph, state);
+            cur_pot = f0;
+            *eps = (h * 0.5).clamp(opt.cg_min_eps, opt.cg_max_eps);
+            break;
+        }
+
+        // Fast path: move directly to `best_step` and reuse `best_pot` without re-evaluating
+        // `find_potential_graph` unless an area inversion actually happened.
+        state.copy_from_slice(backup);
+        for i in 0..state.len() {
+            state[i] += best_step * dir[i];
+        }
+        sync_state_to_graph(graph, state);
+
         let mut accepted_step = 0.0;
         let mut accepted_pot = f0;
-        if best_step != 0.0 {
-            let mut try_step = best_step;
-            for _ in 0..5 {
+        if !has_area_inversion_fast(graph, init_areas, area_buf) {
+            accepted_step = best_step;
+            accepted_pot = best_pot;
+        } else {
+            // Backtrack only when the winning step inverted a face.
+            let mut try_step = best_step * 0.5;
+            for _ in 0..4 {
                 state.copy_from_slice(backup);
                 for i in 0..state.len() {
                     state[i] += try_step * dir[i];
                 }
                 sync_state_to_graph(graph, state);
-                if !has_area_inversion(graph, init_areas) {
+                if !has_area_inversion_fast(graph, init_areas, area_buf) {
                     let cand_pot =
                         find_potential_graph(graph, vi, params, phase, gm_ctx.as_deref_mut());
                     if cand_pot <= f0 {
@@ -891,18 +1035,58 @@ mod tests {
             ..VectorImage::default()
         };
         let mut graph = build_vector_graph(&vi, &[4]);
-        let init_areas = vec![graph.face_signed_area(0)];
-        assert!(!has_area_inversion(&graph, &init_areas));
+        let mut init_areas = vec![0.0; graph.face_loops.len()];
+        compute_all_face_areas_fast(&graph, &mut init_areas);
+        let mut area_buf = vec![0.0; graph.face_loops.len()];
+        assert!(!has_area_inversion_fast(&graph, &init_areas, &mut area_buf));
 
         // Flip bottom edge past top edge to invert signed area.
         graph.nodes[2].pos.y = -2.0;
         graph.nodes[3].pos.y = -2.0;
-        assert!(has_area_inversion(&graph, &init_areas));
+        assert!(has_area_inversion_fast(&graph, &init_areas, &mut area_buf));
 
         // Restore and confirm smoothing runs safely.
         graph.nodes[2].pos.y = 2.0;
         graph.nodes[3].pos.y = 2.0;
         smooth_graph(&mut graph, &mut vi, &ContourSmootherParams::default());
-        assert!(!has_area_inversion(&graph, &init_areas));
+        assert!(!has_area_inversion_fast(&graph, &init_areas, &mut area_buf));
+    }
+
+    #[test]
+    fn single_pass_face_areas_match_face_signed_area() {
+        let vi = VectorImage {
+            width: 4,
+            height: 2,
+            nodes: vec![
+                make_node(0.0, 0.0, 3),
+                make_node(2.0, 0.0, 3),
+                make_node(4.0, 0.0, 3),
+                make_node(0.0, 2.0, 3),
+                make_node(2.0, 2.0, 3),
+                make_node(4.0, 2.0, 3),
+            ],
+            regions: vec![
+                Region {
+                    id: 0,
+                    node_indices: vec![0, 1, 4, 3],
+                    contour_elements: vec![make_ce(-1), make_ce(1), make_ce(-1), make_ce(-1)],
+                    ..Region::default()
+                },
+                Region {
+                    id: 1,
+                    node_indices: vec![1, 2, 5, 4],
+                    contour_elements: vec![make_ce(-1), make_ce(-1), make_ce(-1), make_ce(0)],
+                    ..Region::default()
+                },
+            ],
+            ..VectorImage::default()
+        };
+        let graph = build_vector_graph(&vi, &[4, 4]);
+        let mut fast_areas = vec![0.0; graph.face_loops.len()];
+        compute_all_face_areas_fast(&graph, &mut fast_areas);
+        for (r, &fa) in fast_areas.iter().enumerate() {
+            let ref_a = graph.face_signed_area(r);
+            assert!((fa - ref_a).abs() < 1e-12, "face {r}: fast={fa} ref={ref_a}");
+        }
     }
 }
