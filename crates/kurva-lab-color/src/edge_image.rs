@@ -1,0 +1,252 @@
+//! `EdgeImage` and 4D `ColorHistogram` matching `data_structures.cpp`.
+
+use kurva_lab_core::{Array2, Color4};
+
+#[derive(Debug, Clone)]
+pub struct EdgeImage {
+    pub edge_data: Array2<u8>,
+    pub edge_weight_scale: f64,
+    pub edge_weight_floor: f64,
+}
+
+impl Default for EdgeImage {
+    fn default() -> Self {
+        Self {
+            edge_data: Array2::default(),
+            edge_weight_scale: 42.0,
+            edge_weight_floor: 0.0032,
+        }
+    }
+}
+
+impl EdgeImage {
+    pub fn update(&mut self, src: &Array2<Color4<u8>>) {
+        let w = src.width();
+        let h = src.height();
+        if w == 0 || h == 0 {
+            return;
+        }
+        self.edge_data.reset(w, h);
+        const SQRT_12: f64 = 3.464_101_615_137_754_4;
+
+        for y in 0..h {
+            let y1 = if y != 0 { y - 1 } else { (h - 1).min(y + 1) };
+            let y2 = if y < h - 1 {
+                y + 1
+            } else {
+                y.saturating_sub(1)
+            };
+            for x in 0..w {
+                let x1 = if x != 0 { x - 1 } else { (w - 1).min(x + 1) };
+                let x2 = if x < w - 1 {
+                    x + 1
+                } else {
+                    x.saturating_sub(1)
+                };
+                let c = src.get(x, y).to_f32();
+                let d2 = c.dist_sq_f64(src.get(x, y1).to_f32())
+                    + c.dist_sq_f64(src.get(x, y2).to_f32())
+                    + c.dist_sq_f64(src.get(x1, y).to_f32())
+                    + c.dist_sq_f64(src.get(x2, y).to_f32());
+                let scaled = (d2.sqrt() * 255.0) / SQRT_12;
+                let byte = if scaled < 0.0 {
+                    0
+                } else if scaled > 255.0 {
+                    255
+                } else {
+                    scaled as i32 as u8
+                };
+                *self.edge_data.get_mut(x, y) = byte;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn get_edge_weight(&self, k: usize) -> f64 {
+        let Some(&b) = self.edge_data.data().get(k) else {
+            return self.edge_weight_floor;
+        };
+        let w = 1.0 - (b as f64 / 255.0) * self.edge_weight_scale;
+        if w < self.edge_weight_floor {
+            self.edge_weight_floor
+        } else {
+            w
+        }
+    }
+}
+
+/// 4D BGRA histogram (8 or 16 bins per channel) matching `ColorHistogram`.
+#[derive(Debug, Clone)]
+pub struct ColorHistogram {
+    pub num_bins: usize,
+    bins: Vec<f64>,
+    pub total: f64,
+}
+
+impl ColorHistogram {
+    pub fn new(num_bins: usize) -> Self {
+        let b = if num_bins == 8 { 8 } else { 16 };
+        Self {
+            num_bins: b,
+            bins: vec![0.0; b * b * b * b],
+            total: 0.0,
+        }
+    }
+
+    #[inline]
+    fn idx(&self, i0: usize, i1: usize, i2: usize, i3: usize) -> usize {
+        let b = self.num_bins;
+        i0 + i1 * b + i2 * b * b + i3 * b * b * b
+    }
+
+    #[inline]
+    pub fn add_color(&mut self, c: Color4<u8>, weight: f64) {
+        let shift = if self.num_bins == 8 { 5 } else { 4 };
+        let idx = self.idx(
+            (c.d[0] >> shift) as usize,
+            (c.d[1] >> shift) as usize,
+            (c.d[2] >> shift) as usize,
+            (c.d[3] >> shift) as usize,
+        );
+        self.bins[idx] += weight;
+        self.total += weight;
+    }
+
+    pub fn zero_out_color(&mut self, c: Color4<u8>, use26: bool) {
+        let shift = if self.num_bins == 8 { 5 } else { 4 };
+        let i0 = (c.d[0] >> shift) as i32;
+        let i1 = (c.d[1] >> shift) as i32;
+        let i2 = (c.d[2] >> shift) as i32;
+        let i3 = (c.d[3] >> shift) as i32;
+        if !use26 {
+            let idx = self.idx(i0 as usize, i1 as usize, i2 as usize, i3 as usize);
+            self.total -= self.bins[idx];
+            self.bins[idx] = 0.0;
+            return;
+        }
+        let max_b = self.num_bins as i32 - 1;
+        for a in (i3 - 1).max(0)..=(i3 + 1).min(max_b) {
+            for b in (i2 - 1).max(0)..=(i2 + 1).min(max_b) {
+                for g in (i1 - 1).max(0)..=(i1 + 1).min(max_b) {
+                    for r in (i0 - 1).max(0)..=(i0 + 1).min(max_b) {
+                        let idx = self.idx(r as usize, g as usize, b as usize, a as usize);
+                        self.total -= self.bins[idx];
+                        self.bins[idx] = 0.0;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn find_peaks(&self, use_26_connected: bool) -> (Vec<Color4<u8>>, Vec<f64>) {
+        let nb = self.num_bins;
+        let shift = if nb == 8 { 5 } else { 4 };
+        let half = 1u8 << (shift - 1);
+        let mut peaks: Vec<(f64, Color4<u8>)> = Vec::new();
+
+        for i3 in 0..nb {
+            for i2 in 0..nb {
+                for i1 in 0..nb {
+                    for i0 in 0..nb {
+                        let w = self.bins[self.idx(i0, i1, i2, i3)];
+                        if w < 2.0 {
+                            continue;
+                        }
+                        if self.is_local_peak(i0, i1, i2, i3, w, use_26_connected) {
+                            let c = Color4::new(
+                                ((i0 << shift) as u8).saturating_add(half),
+                                ((i1 << shift) as u8).saturating_add(half),
+                                ((i2 << shift) as u8).saturating_add(half),
+                                ((i3 << shift) as u8).saturating_add(half),
+                            );
+                            peaks.push((w, c));
+                        }
+                    }
+                }
+            }
+        }
+        peaks.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.pack_le().cmp(&b.1.pack_le()))
+        });
+        let colors = peaks.iter().map(|p| p.1).collect();
+        let weights = peaks.iter().map(|p| p.0).collect();
+        (colors, weights)
+    }
+
+    fn is_local_peak(
+        &self,
+        i0: usize,
+        i1: usize,
+        i2: usize,
+        i3: usize,
+        w: f64,
+        use_26: bool,
+    ) -> bool {
+        let nb = self.num_bins as i32;
+        if !use_26 {
+            const OFF: [[i32; 4]; 8] = [
+                [1, 0, 0, 0],
+                [-1, 0, 0, 0],
+                [0, 1, 0, 0],
+                [0, -1, 0, 0],
+                [0, 0, 1, 0],
+                [0, 0, -1, 0],
+                [0, 0, 0, 1],
+                [0, 0, 0, -1],
+            ];
+            for o in OFF {
+                let n0 = i0 as i32 + o[0];
+                let n1 = i1 as i32 + o[1];
+                let n2 = i2 as i32 + o[2];
+                let n3 = i3 as i32 + o[3];
+                if n0 < 0
+                    || n0 >= nb
+                    || n1 < 0
+                    || n1 >= nb
+                    || n2 < 0
+                    || n2 >= nb
+                    || n3 < 0
+                    || n3 >= nb
+                {
+                    continue;
+                }
+                if self.bins[self.idx(n0 as usize, n1 as usize, n2 as usize, n3 as usize)] > w {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for d3 in -1..=1_i32 {
+            let n3 = i3 as i32 + d3;
+            if n3 < 0 || n3 >= nb {
+                continue;
+            }
+            for d2 in -1..=1_i32 {
+                let n2 = i2 as i32 + d2;
+                if n2 < 0 || n2 >= nb {
+                    continue;
+                }
+                for d1 in -1..=1_i32 {
+                    let n1 = i1 as i32 + d1;
+                    if n1 < 0 || n1 >= nb {
+                        continue;
+                    }
+                    for d0 in -1..=1_i32 {
+                        let n0 = i0 as i32 + d0;
+                        if n0 < 0 || n0 >= nb || (d0 == 0 && d1 == 0 && d2 == 0 && d3 == 0) {
+                            continue;
+                        }
+                        if self.bins[self.idx(n0 as usize, n1 as usize, n2 as usize, n3 as usize)]
+                            > w
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+}

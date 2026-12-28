@@ -2,6 +2,11 @@
 resolver = "2"
 members = [
     "crates/kurva-lab-core",
+    "crates/kurva-lab-color",
+    "crates/kurva-lab-segment",
+    "crates/kurva-lab-geom",
+    "crates/kurva-lab-export",
+    "crates/kurva-lab-engine",
     "crates/kurva-lab-parity",
     "crates/kurva-lab-cli",
 ]
@@ -14,6 +19,11 @@ repository = "https://github.com/annaqibz01/kurva-lab"
 
 [workspace.dependencies]
 kurva-lab-core = { path = "crates/kurva-lab-core" }
+kurva-lab-color = { path = "crates/kurva-lab-color" }
+kurva-lab-segment = { path = "crates/kurva-lab-segment" }
+kurva-lab-geom = { path = "crates/kurva-lab-geom" }
+kurva-lab-export = { path = "crates/kurva-lab-export" }
+kurva-lab-engine = { path = "crates/kurva-lab-engine" }
 kurva-lab-parity = { path = "crates/kurva-lab-parity" }
 
 # Fast-iteration profiles for algorithm and architecture R&D

@@ -1,0 +1,9 @@
+[package]
+name = "kurva-lab-segment"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+kurva-lab-core.workspace = true

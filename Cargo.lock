@@ -7,6 +7,15 @@ name = "kurva-lab-cli"
 version = "0.1.0"
 dependencies = [
  "kurva-lab-core",
+ "kurva-lab-engine",
+ "kurva-lab-parity",
+]
+
+[[package]]
+name = "kurva-lab-color"
+version = "0.1.0"
+dependencies = [
+ "kurva-lab-core",
 ]
 
 [[package]]
@@ -14,5 +23,37 @@ name = "kurva-lab-core"
 version = "0.1.0"
 
 [[package]]
+name = "kurva-lab-engine"
+version = "0.1.0"
+dependencies = [
+ "kurva-lab-color",
+ "kurva-lab-core",
+ "kurva-lab-export",
+ "kurva-lab-geom",
+ "kurva-lab-segment",
+]
+
+[[package]]
+name = "kurva-lab-export"
+version = "0.1.0"
+dependencies = [
+ "kurva-lab-core",
+]
+
+[[package]]
+name = "kurva-lab-geom"
+version = "0.1.0"
+dependencies = [
+ "kurva-lab-core",
+]
+
+[[package]]
 name = "kurva-lab-parity"
 version = "0.1.0"
+
+[[package]]
+name = "kurva-lab-segment"
+version = "0.1.0"
+dependencies = [
+ "kurva-lab-core",
+]
