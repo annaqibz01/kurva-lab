@@ -317,6 +317,7 @@ impl ExactSubPixelState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn compute_pixel_cost(
         &self,
         img: &Array2<Color4<u8>>,
@@ -384,12 +385,12 @@ impl ExactSubPixelState {
                     out_f[k] = t * (c_b[k] - c_a[k]) + c_a[k];
                 }
             } else {
-                for k in 0..4 {
+                for (k, dst) in out_f.iter_mut().enumerate() {
                     let mut acc = 0.0_f64;
                     for (i, &id) in ids[..n].iter().enumerate() {
                         acc += wf.weights[i] * self.wf_color_f(id, pal).d[k] as f64;
                     }
-                    out_f[k] = acc as f32;
+                    *dst = acc as f32;
                 }
             }
         }

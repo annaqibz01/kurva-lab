@@ -78,12 +78,16 @@ impl ExactGmEngine {
                 && sm.width() == nw
                 && sm.height() == nh
             {
-                for k in 0..(nw * nh) {
-                    let rid = sm.map.data()[k];
+                for (dst, &rid) in self
+                    .rendered
+                    .iter_mut()
+                    .zip(sm.map.data().iter())
+                    .take(nw * nh)
+                {
                     if rid >= 0 && (rid as usize) < vi.regions.len() {
                         let col = vi.regions[rid as usize].color;
-                        for c in 0..4 {
-                            self.rendered[k][c] = col.d[c] as f32 * INV_255_GM;
+                        for (dc, &sc) in dst.iter_mut().zip(col.d.iter()) {
+                            *dc = sc as f32 * INV_255_GM;
                         }
                     }
                 }

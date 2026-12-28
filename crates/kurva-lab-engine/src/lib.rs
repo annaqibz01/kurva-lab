@@ -1,6 +1,10 @@
 //! End-to-end vectorization pipeline orchestration for `kurva-lab`.
 
-use kurva_lab_color::{EdgeImage, PaletteFinder, flatten, is_transparent, load_from_bgra};
+use kurva_lab_color::{
+    DetailLevel, EdgeImage, ImageCategory, ImageClassification, PaletteFinder,
+    classify_image_type_with_ext, classify_palette_mode, compute_image_features, flatten,
+    is_transparent, load_from_bgra, parse_image_type_and_quality, parse_palette_mode,
+};
 use kurva_lab_core::{
     Array2, Color4, ExporterSettings, Palette, PresetParams, VectorImage, VmVectorizationSettings,
     reset_my_prng_vm,
@@ -92,6 +96,80 @@ impl VectorEngine {
             ramp_fraction: 0.5,
         };
         (seg, sub, smooth, bez)
+    }
+
+    /// Runs `EP_CLASSIFY` auto-classification matching `ParameterClassifier::classify()`
+    /// (`classifier.cpp:502-530`).
+    pub fn classify(&mut self, ext: &str) -> ImageClassification {
+        reset_my_prng_vm(1);
+        if (self.settings.transparency_mode == 1 || self.settings.transparency_mode == 2)
+            && is_transparent(&self.raw_img)
+        {
+            let bg = self.settings.background_color.to_color4_u8();
+            self.work_img = flatten(&self.raw_img, bg);
+        } else {
+            self.work_img = self.raw_img.clone();
+        }
+        let (seg_params, _, _, _) = self.load_preset(9);
+        self.edge_image.update(&self.work_img);
+        self.palette_finder.initialize();
+        self.palette_finder
+            .find_peaks(&self.work_img, &self.edge_image, false);
+        let init_pal =
+            self.palette_finder
+                .execute(false, 0, &self.work_img, &self.edge_image, false);
+        let mut pseg =
+            init_pixel_segmentation_quadtree(&self.work_img, &init_pal, seg_params.lambda_pre);
+        run_over_segmentation(&mut pseg, &self.work_img, &seg_params, false);
+
+        let feats = compute_image_features(&self.work_img, &self.edge_image, &pseg);
+        let ext_lower = ext.to_ascii_lowercase();
+        let img_tag = classify_image_type_with_ext(&feats, &ext_lower);
+        let (category, quality) = parse_image_type_and_quality(img_tag);
+
+        let is_aa = category != ImageCategory::Logo;
+        self.edge_image.update(&self.work_img);
+        self.palette_finder.initialize();
+        self.palette_finder
+            .find_peaks(&self.work_img, &self.edge_image, is_aa);
+        self.palette_finder
+            .compute_all_palettes(12, &self.work_img, &self.edge_image, is_aa);
+        let pfeats =
+            self.palette_finder
+                .compute_palette_features(&self.work_img, &self.edge_image, is_aa);
+        let pal_tag = classify_palette_mode(&pfeats);
+        let (use_fixed_palette, palette_num_colors) = parse_palette_mode(pal_tag);
+
+        ImageClassification {
+            category,
+            quality,
+            image_type_tag: img_tag.to_string(),
+            use_fixed_palette,
+            palette_num_colors,
+            palette_mode_tag: pal_tag.to_string(),
+        }
+    }
+
+    /// Runs full auto-classified vectorization with an optional detail level override.
+    pub fn run_auto(
+        &mut self,
+        ext: &str,
+        detail_override: Option<DetailLevel>,
+    ) -> ImageClassification {
+        let mut cls = self.classify(ext);
+        if let Some(d) = detail_override {
+            cls.quality = d;
+        }
+        let preset_code = cls.preset_code();
+        let is_aa = cls.is_anti_aliased();
+        self.run_pipeline_with_preset(
+            cls.use_fixed_palette,
+            cls.palette_num_colors,
+            is_aa,
+            preset_code,
+            true,
+        );
+        cls
     }
 
     pub fn run_pipeline(&mut self, use_fixed_palette: bool, num_colors: usize, is_aa: bool) {
@@ -222,5 +300,32 @@ impl VectorEngine {
             (self.work_img.width(), self.work_img.height()),
             &self.exporter_settings,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_classifies_and_exports_sharp_two_color_image() {
+        let (w, h) = (16usize, 16usize);
+        let mut bgra = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                if (4..12).contains(&x) && (4..12).contains(&y) {
+                    bgra.extend_from_slice(&[0, 0, 220, 255]);
+                } else {
+                    bgra.extend_from_slice(&[255, 255, 255, 255]);
+                }
+            }
+        }
+        let mut eng = VectorEngine::default();
+        eng.load_bgra(&bgra, w, h);
+        let cls = eng.run_auto(".png", None);
+        assert!(cls.preset_code() <= 8);
+        let svg = eng.export_svg_string();
+        assert!(svg.starts_with("<?xml"));
+        assert!(svg.contains("</svg>"));
     }
 }

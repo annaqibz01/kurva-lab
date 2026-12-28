@@ -100,10 +100,9 @@ impl WeightsFinder {
         let mut active = vec![false; m];
         let mut b = vec![1.0_f64; m];
         let mut b_rhs = vec![1.0_f64];
-        let mut nc = 1usize;
         let mut w = vec![0.0_f64; m];
 
-        for _ in 0..m {
+        for nc in (1usize..).take(m) {
             let mut a_inv_b = vec![0.0_f64; m * nc];
             for c in 0..nc {
                 if !cholesky_solve(
@@ -167,7 +166,6 @@ impl WeightsFinder {
             b.resize(old + m, 0.0);
             b[old + wi] = 1.0;
             b_rhs.push(0.0);
-            nc += 1;
         }
 
         let mut sum = 0.0;
@@ -176,8 +174,8 @@ impl WeightsFinder {
             sum += self.weights[i];
         }
         if sum > 0.0 {
-            for i in 0..m {
-                self.weights[i] /= sum;
+            for weight in &mut self.weights[..m] {
+                *weight /= sum;
             }
         } else {
             self.weights[0] = 1.0;
@@ -223,4 +221,28 @@ fn cholesky_solve(n: usize, a: &[f64], b: &[f64], x: &mut [f64]) -> bool {
         x[i] = sum / l[i + i * n];
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weights_sum_to_one_for_two_and_three_segments() {
+        let mut wf2 = WeightsFinder::default();
+        wf2.add_segment(0, Color4::new(0.0, 0.0, 0.0, 1.0));
+        wf2.add_segment(1, Color4::new(1.0, 1.0, 1.0, 1.0));
+        assert!(wf2.solve(Color4::new(0.25, 0.25, 0.25, 1.0), 0.0));
+        assert!((wf2.weights[0] - 0.75).abs() < 1e-5);
+        assert!((wf2.weights[1] - 0.25).abs() < 1e-5);
+
+        let mut wf3 = WeightsFinder::default();
+        wf3.add_segment(0, Color4::new(1.0, 0.0, 0.0, 1.0));
+        wf3.add_segment(1, Color4::new(0.0, 1.0, 0.0, 1.0));
+        wf3.add_segment(2, Color4::new(0.0, 0.0, 1.0, 1.0));
+        assert!(wf3.solve(Color4::new(0.5, 0.5, 0.0, 1.0), 0.01));
+        let sum: f64 = wf3.weights[..3].iter().sum();
+        assert!((sum - 1.0).abs() < 1e-4);
+        assert!(wf3.weights[..3].iter().all(|&w| w >= 0.0));
+    }
 }

@@ -10,6 +10,8 @@ name = "kurva-lab"
 path = "src/main.rs"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp"] }
+kurva-lab-color.workspace = true
 kurva-lab-core.workspace = true
 kurva-lab-engine.workspace = true
 kurva-lab-parity.workspace = true

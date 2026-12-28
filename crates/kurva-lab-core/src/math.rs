@@ -5,7 +5,7 @@
 use std::cell::Cell;
 
 /// Exact IEEE-754 float32 representation of `1.0 / 255.0` (`0x3b808081`).
-pub const INV_255_F32: f32 = 0.003_921_568_9_f32;
+pub const INV_255_F32: f32 = 0.003_921_569_f32;
 pub const INV_255_F64: f64 = 0.003_921_568_627_450_98_f64;
 
 /// 2D vector matching `sla::Vec<T, 2>`.
@@ -24,11 +24,13 @@ impl<T> Vec2<T> {
 
 impl Vec2<f64> {
     #[inline]
+    #[allow(clippy::should_implement_trait)]
     pub fn add(self, o: Self) -> Self {
         Self::new(self.x + o.x, self.y + o.y)
     }
 
     #[inline]
+    #[allow(clippy::should_implement_trait)]
     pub fn sub(self, o: Self) -> Self {
         Self::new(self.x - o.x, self.y - o.y)
     }

@@ -35,3 +35,42 @@ pub fn group_regions_by_color(
     }
     groups
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kurva_lab_core::Region;
+
+    #[test]
+    fn groups_by_first_seen_color_and_filters_alpha() {
+        let mut vi = VectorImage::default();
+        let red = Color4::new(0, 0, 255, 255);
+        let blue = Color4::new(255, 0, 0, 255);
+        let hidden = Color4::new(0, 255, 0, 5);
+        vi.regions.push(Region {
+            id: 0,
+            color: red,
+            ..Region::default()
+        });
+        vi.regions.push(Region {
+            id: 1,
+            color: hidden,
+            ..Region::default()
+        });
+        vi.regions.push(Region {
+            id: 2,
+            color: blue,
+            ..Region::default()
+        });
+        vi.regions.push(Region {
+            id: 3,
+            color: red,
+            ..Region::default()
+        });
+        let settings = ExporterSettings::default();
+        let groups = group_regions_by_color(&vi, &settings, 10);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0], (red, vec![0, 3]));
+        assert_eq!(groups[1], (blue, vec![2]));
+    }
+}

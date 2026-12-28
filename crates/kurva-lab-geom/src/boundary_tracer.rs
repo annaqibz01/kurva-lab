@@ -240,11 +240,11 @@ impl Tracer {
     fn remove_redundant_nodes(&mut self, vi: &mut VectorImage, is_aa: bool) {
         let perim_count = 2 * (self.w + self.h);
         let limit = perim_count.min(self.tmp_nodes.len());
-        for i in 0..limit {
-            if self.tmp_nodes[i].node_type != 3 {
-                self.tmp_nodes[i].flags |= 0x40;
+        for node in self.tmp_nodes.iter_mut().take(limit) {
+            if node.node_type != 3 {
+                node.flags |= 0x40;
             }
-            self.tmp_nodes[i].flags |= 0x80;
+            node.flags |= 0x80;
         }
 
         if !is_aa {

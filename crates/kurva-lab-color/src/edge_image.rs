@@ -138,7 +138,20 @@ impl ColorHistogram {
         }
     }
 
+    #[inline]
+    pub fn total_weight(&self) -> f64 {
+        self.total
+    }
+
     pub fn find_peaks(&self, use_26_connected: bool) -> (Vec<Color4<u8>>, Vec<f64>) {
+        self.find_peaks_min_weight(use_26_connected, 2.0)
+    }
+
+    pub fn find_peaks_min_weight(
+        &self,
+        use_26_connected: bool,
+        min_weight: f64,
+    ) -> (Vec<Color4<u8>>, Vec<f64>) {
         let nb = self.num_bins;
         let shift = if nb == 8 { 5 } else { 4 };
         let half = 1u8 << (shift - 1);
@@ -149,7 +162,7 @@ impl ColorHistogram {
                 for i1 in 0..nb {
                     for i0 in 0..nb {
                         let w = self.bins[self.idx(i0, i1, i2, i3)];
-                        if w < 2.0 {
+                        if w < min_weight || w <= 0.0 {
                             continue;
                         }
                         if self.is_local_peak(i0, i1, i2, i3, w, use_26_connected) {

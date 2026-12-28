@@ -12,3 +12,14 @@ pub use contour_smoother::{
     node_displacement_sq, smooth_contours, smooth_contours_aa,
 };
 pub use exact_gm::ExactGmEngine;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dot_and_displacement_match_expected() {
+        assert_eq!(dot_gg(&[3.0, 4.0]), 25.0);
+        assert_eq!(node_displacement_sq(1.0, 2.0, 4.0, 6.0), 25.0);
+    }
+}

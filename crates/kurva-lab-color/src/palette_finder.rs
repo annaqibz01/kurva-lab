@@ -102,12 +102,10 @@ impl PaletteFinder {
         for iter in 0..10 {
             let final_pass = iter == 9 || converged;
             sum_w.fill(0.0);
-            for sc in &mut sum_c {
-                *sc = [0.0; 4];
-            }
+            sum_c.fill([0.0; 4]);
 
             let mut sse = 0.0;
-            for p in 0..n {
+            for (p, dst_assign) in assign.iter_mut().enumerate().take(n) {
                 let cf = img.data()[p].to_f32();
                 let mut best = 0usize;
                 let mut best_d = cf.dist_sq_f64(centers[0]);
@@ -118,7 +116,7 @@ impl PaletteFinder {
                         best = j;
                     }
                 }
-                assign[p] = best;
+                *dst_assign = best;
                 sse += best_d;
                 let w = if is_aa { edge.get_edge_weight(p) } else { 1.0 };
                 for c in 0..4 {

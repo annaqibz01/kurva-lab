@@ -86,6 +86,7 @@ pub fn init_pixel_segmentation_quadtree(
         *next_id += 1;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn compute_var(
         img: &Array2<Color4<u8>>,
         map: &mut [i32],

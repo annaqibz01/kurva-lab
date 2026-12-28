@@ -219,7 +219,7 @@ fn initialize_node_positions_aa(
     const NB8_X: [i32; 8] = [-1, 0, 1, -1, 1, -1, 0, 1];
     const NB8_Y: [i32; 8] = [-1, -1, -1, 0, 0, 1, 1, 1];
     const INV_255_CS: f32 = 0.003_921_569_f32;
-    const C: f64 = 0.707_106_781_186_547_6;
+    const C: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
     let mut wf = WeightsFinder::default();
     for i in 0..vi.nodes.len() {
