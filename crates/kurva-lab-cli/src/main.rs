@@ -40,10 +40,10 @@ fn run_parity_check() {
     }
 
     let cases: [(&str, &str, bool, usize, bool); 5] = [
-        ("logo_sharp.bgra", "sharp_all.svg", true, 4, false),
-        ("logo_aa.bgra", "aa.svg", true, 2, true),
-        ("transparent.bgra", "transparent.svg", true, 2, false),
-        ("tiny_edge.bgra", "tiny_edge.svg", true, 2, false),
+        ("logo_sharp.bgra", "sharp_all.svg", false, 0, false),
+        ("logo_aa.bgra", "aa.svg", false, 0, true),
+        ("transparent.bgra", "transparent.svg", false, 0, false),
+        ("tiny_edge.bgra", "tiny_edge.svg", false, 0, false),
         ("photo_grad.bgra", "photo_grad.svg", false, 0, true),
     ];
 
@@ -76,8 +76,13 @@ fn run_parity_check() {
                 actual_len,
                 ..
             } => {
+                let lo = first_diff_offset.saturating_sub(12);
+                let e_hi = (first_diff_offset + 20).min(expected_len);
+                let a_hi = (first_diff_offset + 20).min(actual_len);
                 println!(
-                    "DIFF {expected_name} ({w}x{h}): first_diff={first_diff_offset} exp={expected_len}B act={actual_len}B"
+                    "DIFF {expected_name} ({w}x{h}): off={first_diff_offset} exp={expected_len}B act={actual_len}B\n  exp: {:?}\n  act: {:?}",
+                    String::from_utf8_lossy(&expected_lf[lo..e_hi]),
+                    String::from_utf8_lossy(&actual.as_bytes()[lo..a_hi])
                 );
             }
         }

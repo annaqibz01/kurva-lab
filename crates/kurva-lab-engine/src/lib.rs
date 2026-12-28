@@ -6,7 +6,10 @@ use kurva_lab_core::{
     reset_my_prng_vm,
 };
 use kurva_lab_export::export_svg;
-use kurva_lab_geom::{fit_contours, trace_boundaries};
+use kurva_lab_geom::{
+    BezierFitterParams, ContourSmootherParams, fit_contours_ex, smooth_contours,
+    trace_boundaries_ex,
+};
 use kurva_lab_segment::{PixelSegmenterParams, init_pixel_segmentation, run_over_segmentation};
 
 #[derive(Debug, Default)]
@@ -27,7 +30,14 @@ impl VectorEngine {
         self.work_img = self.raw_img.clone();
     }
 
-    pub fn load_preset(&mut self, code: usize) -> PixelSegmenterParams {
+    pub fn load_preset(
+        &mut self,
+        code: usize,
+    ) -> (
+        PixelSegmenterParams,
+        ContourSmootherParams,
+        BezierFitterParams,
+    ) {
         let p = PresetParams::from_code(code);
         self.palette_finder.cost_per_color = p.get_f64(
             "PaletteFinder::cost_per_color",
@@ -45,7 +55,7 @@ impl VectorEngine {
             self.edge_image.edge_weight_floor,
         );
 
-        PixelSegmenterParams {
+        let seg = PixelSegmenterParams {
             max_iterations: p.get_i32("Segmenter::max_iterations", 10).max(0) as usize,
             lambda_initial: p.get_f64("Segmenter::lambda_initial", 0.001),
             lambda_final: p.get_f64("Segmenter::lambda_final", 0.05),
@@ -55,12 +65,20 @@ impl VectorEngine {
             size_penalty_weight: p.get_f64("Segmenter::size_penalty_weight", 0.0),
             size_penalty_power: p.get_f64("Segmenter::size_penalty_power", 1.0),
             use_over_seg_diag_extr: p.get_i32("Segmenter::use_over_seg_diag_extr", 1) != 0,
-        }
+        };
+        let smooth = ContourSmootherParams::from_preset(&p);
+        let bez = BezierFitterParams {
+            max_iterations: p.get_i32("BezierFitter::max_iterations", 10).max(0) as usize,
+            stat_thresh_initial: p.get_f64("BezierFitter::stat_thresh_initial", 0.0001),
+            stat_thresh_final: p.get_f64("BezierFitter::stat_thresh_final", 0.5),
+            ramp_fraction: 0.5,
+        };
+        (seg, smooth, bez)
     }
 
     pub fn run_pipeline(&mut self, use_fixed_palette: bool, num_colors: usize, is_aa: bool) {
         reset_my_prng_vm(1);
-        let seg_params = self.load_preset(if is_aa { 4 } else { 1 });
+        let (seg_params, smooth_params, bez_params) = self.load_preset(if is_aa { 4 } else { 2 });
         if (self.settings.transparency_mode == 1 || self.settings.transparency_mode == 2)
             && is_transparent(&self.raw_img)
         {
@@ -81,8 +99,10 @@ impl VectorEngine {
         if !use_fixed_palette || is_aa {
             run_over_segmentation(&mut pseg, &self.work_img, &seg_params, is_aa);
         }
-        self.vector_image = trace_boundaries(&pseg);
-        fit_contours(&mut self.vector_image, 0.25);
+        let seg_px: Vec<usize> = pseg.segments.iter().map(|s| s.num_pixels).collect();
+        self.vector_image = trace_boundaries_ex(&pseg, is_aa);
+        smooth_contours(&mut self.vector_image, &seg_px, &smooth_params);
+        fit_contours_ex(&mut self.vector_image, &bez_params);
         self.exporter_settings
             .set_num_vector_shapes(self.vector_image.regions.len());
     }
