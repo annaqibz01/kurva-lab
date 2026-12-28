@@ -21,8 +21,9 @@ fn main() {
         Some("classify") => run_classify(&args[2..]),
         Some("run") => run_single_image(&args[2..]),
         Some("score") => run_score(&args[2..]),
+        Some("profile") => run_profile(),
         _ => println!(
-            "usage:\n  kurva-lab parity [--strict-crlf]\n  kurva-lab classify <input.(bgra|png|jpg|bmp)>\n  kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--stroke]\n  kurva-lab score [--baseline <path>] [--save-baseline <path>] [--extra <file>]"
+            "usage:\n  kurva-lab parity [--strict-crlf]\n  kurva-lab classify <input.(bgra|png|jpg|bmp)>\n  kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--stroke]\n  kurva-lab score [--baseline <path>] [--save-baseline <path>] [--extra <file>]\n  kurva-lab profile"
         ),
     }
 }
@@ -705,3 +706,69 @@ fn run_score(args: &[String]) {
         std::process::exit(1);
     }
 }
+
+fn synthetic_aa_bgra(w: usize, h: usize) -> Vec<u8> {
+    let mut bgra = Vec::with_capacity(w * h * 4);
+    let cx = w as f32 * 0.5;
+    let cy = h as f32 * 0.5;
+    let r1 = w as f32 * 0.36;
+    let r2 = w as f32 * 0.18;
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let d = (dx * dx + dy * dy).sqrt();
+            // Smooth 2px anti-aliased edge
+            let t1 = (r1 - d + 0.5).clamp(0.0, 1.0);
+            let t2 = (r2 - d + 0.5).clamp(0.0, 1.0);
+            let bg = [245.0_f32, 245.0, 245.0];
+            let fg1 = [210.0_f32, 95.0, 30.0];
+            let fg2 = [40.0_f32, 180.0, 245.0];
+            let mut c = bg;
+            for k in 0..3 {
+                c[k] = c[k] * (1.0 - t1) + fg1[k] * t1;
+                c[k] = c[k] * (1.0 - t2) + fg2[k] * t2;
+            }
+            bgra.push(c[0].round() as u8);
+            bgra.push(c[1].round() as u8);
+            bgra.push(c[2].round() as u8);
+            bgra.push(255);
+        }
+    }
+    bgra
+}
+
+fn run_profile() {
+    let ref_inputs = Path::new(".refs/vector-machine-re/wine_test/inputs");
+    let fixtures: [(&str, &str, bool, usize, bool, usize, bool, bool); 6] = [
+        ("logo_sharp", "logo_sharp.bgra", true, 4, false, 2, false, false),
+        ("transparent", "transparent.bgra", false, 0, false, 2, false, false),
+        ("transparent_flat", "transparent.bgra", false, 0, false, 2, false, true),
+        ("tiny_edge", "tiny_edge.bgra", false, 0, false, 2, false, false),
+        ("logo_aa", "logo_aa.bgra", true, 3, true, 4, true, false),
+        ("photo_grad", "photo_grad.bgra", false, 0, false, 7, true, false),
+    ];
+    for (name, file, fixed, k, aa, preset, cls_prng, flat) in fixtures {
+        let p = ref_inputs.join(file);
+        if !p.exists() {
+            continue;
+        }
+        let Some((w, h, bgra)) = read_bgra_with_header(&p) else {
+            continue;
+        };
+        let mut eng = VectorEngine::default();
+        eng.load_bgra(&bgra, w, h);
+        if flat {
+            eng.settings.transparency_mode = 2;
+            eng.settings.background_color = VmColor::new(1.0, 1.0, 1.0, 1.0);
+        }
+        let tm = eng.run_pipeline_with_preset_profiled(fixed, k, aa, preset, cls_prng);
+        println!("{name:16} ({w}x{h}): {}", tm.format_line());
+    }
+    let bgra512 = synthetic_aa_bgra(512, 512);
+    let mut eng = VectorEngine::default();
+    eng.load_bgra(&bgra512, 512, 512);
+    let tm = eng.run_pipeline_with_preset_profiled(true, 3, true, 4, true);
+    println!("synth_aa_512     (512x512): {}", tm.format_line());
+}
+

@@ -1,8 +1,8 @@
-//! Palette finder matching `palette_finder.cpp` (exact PRNG sequence and simplex AA cost).
-
-use std::collections::BTreeSet;
+//! Palette finder (`palette_finder.cpp`) optimized with `f32` preconverted pixels,
+//! deterministic parallel `k = 2..=12` sweep, and fast fixed-`k` execution.
 
 use kurva_lab_core::{Array2, Color4, Palette, my_prng_vm};
+use rayon::prelude::*;
 
 use crate::edge_image::{ColorHistogram, EdgeImage};
 
@@ -46,6 +46,54 @@ pub fn randomize_color() -> Color4<f32> {
     Color4::new(c0, c1, c2, 1.0_f32)
 }
 
+#[inline]
+fn next_local_f32(state: &mut u64) -> f32 {
+    // Deterministic LCG matching [0, 1) range for empty-cluster reseeding in parallel k-means.
+    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    ((*state >> 40) as u32) as f32 * (1.0 / 16_777_216.0_f32)
+}
+
+#[inline]
+fn randomize_color_local(state: &mut u64) -> Color4<f32> {
+    let c2 = next_local_f32(state);
+    let c1 = next_local_f32(state);
+    let c0 = next_local_f32(state);
+    Color4::new(c0, c1, c2, 1.0_f32)
+}
+
+#[inline]
+fn dist_sq_f32(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let d0 = a[0] - b[0];
+    let d1 = a[1] - b[1];
+    let d2 = a[2] - b[2];
+    let d3 = a[3] - b[3];
+    d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3
+}
+
+fn preconvert_pixels_and_weights(
+    img: &Array2<Color4<u8>>,
+    edge: &EdgeImage,
+    is_aa: bool,
+) -> (Vec<[f32; 4]>, Vec<f32>) {
+    let n = img.len();
+    let inv255 = 1.0_f32 / 255.0_f32;
+    let mut px = Vec::with_capacity(n);
+    for c in img.data() {
+        px.push([
+            c.d[0] as f32 * inv255,
+            c.d[1] as f32 * inv255,
+            c.d[2] as f32 * inv255,
+            c.d[3] as f32 * inv255,
+        ]);
+    }
+    let weights = if is_aa {
+        (0..n).map(|k| edge.get_edge_weight(k) as f32).collect()
+    } else {
+        Vec::new()
+    };
+    (px, weights)
+}
+
 impl PaletteFinder {
     pub fn initialize(&mut self) {
         self.candidate_palettes = vec![Palette::default(); 13];
@@ -79,18 +127,35 @@ impl PaletteFinder {
         edge: &EdgeImage,
         is_aa: bool,
     ) -> (Palette, f64) {
+        let (px, weights) = preconvert_pixels_and_weights(img, edge, is_aa);
+        self.run_kmeans_preconverted(k, img, &px, &weights, is_aa, true, 0x9E37_79B9_7F4A_7C15 ^ (k as u64))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_kmeans_preconverted(
+        &self,
+        k: usize,
+        img: &Array2<Color4<u8>>,
+        px: &[[f32; 4]],
+        weights: &[f32],
+        is_aa: bool,
+        compute_cost: bool,
+        seed: u64,
+    ) -> (Palette, f64) {
         let mut pal = Palette::default();
         if img.is_empty() || k == 0 {
             return (pal, 0.0);
         }
-        let n = img.len();
-        let mut centers = vec![Color4::new(0.0_f32, 0.0, 0.0, 0.0); k];
-        for (i, c) in centers.iter_mut().enumerate() {
-            *c = if i < self.peak_colors.len() {
+        let n = px.len();
+        let mut rng_state = seed;
+        let mut centers: Vec<[f32; 4]> = Vec::with_capacity(k);
+        for i in 0..k {
+            let c = if i < self.peak_colors.len() {
                 self.peak_colors[i].to_f32()
             } else {
-                randomize_color()
+                randomize_color_local(&mut rng_state)
             };
+            centers.push(c.d);
         }
 
         let mut assign = vec![0usize; n];
@@ -104,25 +169,49 @@ impl PaletteFinder {
             sum_w.fill(0.0);
             sum_c.fill([0.0; 4]);
 
-            let mut sse = 0.0;
-            for (p, dst_assign) in assign.iter_mut().enumerate().take(n) {
-                let cf = img.data()[p].to_f32();
-                let mut best = 0usize;
-                let mut best_d = cf.dist_sq_f64(centers[0]);
-                for (j, &cen) in centers.iter().enumerate().skip(1) {
-                    let d = cf.dist_sq_f64(cen);
-                    if d < best_d {
-                        best_d = d;
-                        best = j;
+            let mut sse = 0.0_f64;
+            if is_aa {
+                for ((&cf, &wf), dst_assign) in px.iter().zip(weights.iter()).zip(assign.iter_mut())
+                {
+                    let mut best = 0usize;
+                    let mut best_d = dist_sq_f32(cf, centers[0]);
+                    for (j, &cen) in centers.iter().enumerate().skip(1) {
+                        let d = dist_sq_f32(cf, cen);
+                        if d < best_d {
+                            best_d = d;
+                            best = j;
+                        }
                     }
+                    *dst_assign = best;
+                    sse += best_d as f64;
+                    let w = wf as f64;
+                    let sc = &mut sum_c[best];
+                    sc[0] += w * cf[0] as f64;
+                    sc[1] += w * cf[1] as f64;
+                    sc[2] += w * cf[2] as f64;
+                    sc[3] += w * cf[3] as f64;
+                    sum_w[best] += w;
                 }
-                *dst_assign = best;
-                sse += best_d;
-                let w = if is_aa { edge.get_edge_weight(p) } else { 1.0 };
-                for c in 0..4 {
-                    sum_c[best][c] += w * cf.d[c] as f64;
+            } else {
+                for (&cf, dst_assign) in px.iter().zip(assign.iter_mut()) {
+                    let mut best = 0usize;
+                    let mut best_d = dist_sq_f32(cf, centers[0]);
+                    for (j, &cen) in centers.iter().enumerate().skip(1) {
+                        let d = dist_sq_f32(cf, cen);
+                        if d < best_d {
+                            best_d = d;
+                            best = j;
+                        }
+                    }
+                    *dst_assign = best;
+                    sse += best_d as f64;
+                    let sc = &mut sum_c[best];
+                    sc[0] += cf[0] as f64;
+                    sc[1] += cf[1] as f64;
+                    sc[2] += cf[2] as f64;
+                    sc[3] += cf[3] as f64;
+                    sum_w[best] += 1.0;
                 }
-                sum_w[best] += w;
             }
             out_sse = sse;
             if final_pass && converged {
@@ -132,17 +221,18 @@ impl PaletteFinder {
             let mut max_diff = 0.0_f32;
             for i in 0..k {
                 let next_c = if sum_w[i] <= 0.0 {
-                    randomize_color()
+                    randomize_color_local(&mut rng_state).d
                 } else {
-                    Color4::new(
-                        (sum_c[i][0] / sum_w[i]) as f32,
-                        (sum_c[i][1] / sum_w[i]) as f32,
-                        (sum_c[i][2] / sum_w[i]) as f32,
-                        (sum_c[i][3] / sum_w[i]) as f32,
-                    )
+                    let inv = 1.0 / sum_w[i];
+                    [
+                        (sum_c[i][0] * inv) as f32,
+                        (sum_c[i][1] * inv) as f32,
+                        (sum_c[i][2] * inv) as f32,
+                        (sum_c[i][3] * inv) as f32,
+                    ]
                 };
                 for c in 0..4 {
-                    let d = (centers[i].d[c] - next_c.d[c]).abs();
+                    let d = (centers[i][c] - next_c[c]).abs();
                     if d > max_diff {
                         max_diff = d;
                     }
@@ -150,18 +240,17 @@ impl PaletteFinder {
                 centers[i] = next_c;
             }
             converged = max_diff < 0.01_f32;
-            if iter == 9 {
-                let mut final_sse = 0.0;
-                for p in 0..n {
-                    let cf = img.data()[p].to_f32();
-                    let mut best_d = cf.dist_sq_f64(centers[0]);
+            if compute_cost && iter == 9 {
+                let mut final_sse = 0.0_f64;
+                for &cf in px {
+                    let mut best_d = dist_sq_f32(cf, centers[0]);
                     for &cen in centers.iter().skip(1) {
-                        let d = cf.dist_sq_f64(cen);
+                        let d = dist_sq_f32(cf, cen);
                         if d < best_d {
                             best_d = d;
                         }
                     }
-                    final_sse += best_d;
+                    final_sse += best_d as f64;
                 }
                 out_sse = final_sse;
             }
@@ -172,12 +261,12 @@ impl PaletteFinder {
             if sum_w[i] == 0.0 {
                 pal.set_color_f32(i, Color4::new(0.0, 0.0, 0.0, 0.0));
             } else {
-                let uc = centers[i].to_u8();
+                let uc = Color4 { d: centers[i] }.to_u8();
                 pal.set_color_f32(i, uc.to_f32());
             }
         }
 
-        if is_aa {
+        if compute_cost && is_aa {
             out_sse = compute_aa_simplex_cost(img, &assign, &pal);
         }
         (pal, out_sse)
@@ -195,10 +284,20 @@ impl PaletteFinder {
         self.candidate_costs = vec![1e6; 13];
         self.candidate_sse = vec![1e6; 13];
 
+        let (px, weights) = preconvert_pixels_and_weights(img, edge, is_aa);
+        let results: Vec<(usize, Palette, f64)> = (2..=mc)
+            .into_par_iter()
+            .map(|k| {
+                let seed = 0x9E37_79B9_7F4A_7C15 ^ (k as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                let (pal, sse) =
+                    self.run_kmeans_preconverted(k, img, &px, &weights, is_aa, true, seed);
+                (k, pal, sse)
+            })
+            .collect();
+
         let mut best_cost = 1e300_f64;
         self.best_num_colors = 2;
-        for k in 2..=mc {
-            let (pal, sse) = self.run_kmeans(k, img, edge, is_aa);
+        for (k, pal, sse) in results {
             let cost = self.palette_cost(sse, k);
             self.candidate_palettes[k] = pal;
             self.candidate_sse[k] = (sse + 1.0).log10();
@@ -218,13 +317,13 @@ impl PaletteFinder {
     ) -> [f64; 62] {
         let mut f = [0.0_f64; 62];
         let n = img.len();
-        let mut unique = BTreeSet::new();
-        for &px in img.data() {
-            unique.insert(px.pack_le());
-        }
+        let mut packed: Vec<u32> = img.data().iter().map(|px| px.pack_le()).collect();
+        packed.sort_unstable();
+        packed.dedup();
+        let unique_count = packed.len();
 
-        let mut by_cost = vec![(1e6_f64, -1i32); 13];
-        let mut by_err = vec![(1e6_f64, -1i32); 13];
+        let mut by_cost = [(1e6_f64, -1i32); 13];
+        let mut by_err = [(1e6_f64, -1i32); 13];
         let mut min_err = 1e300_f64;
         let mut max_err = -1e300_f64;
         for k in 2..=12 {
@@ -262,7 +361,7 @@ impl PaletteFinder {
             }
         }
 
-        f[0] = unique.len() as f64;
+        f[0] = unique_count as f64;
         f[1] = n as f64;
         for i in 0..4 {
             f[2 + i] = by_cost[i].1 as f64;
@@ -284,15 +383,25 @@ impl PaletteFinder {
         f[49] = min_err;
         f[50] = max_err;
 
+        let (px, weights) = preconvert_pixels_and_weights(img, edge, is_aa);
         for k in 2..=12 {
             let pal = &self.candidate_palettes[k];
             if pal.is_empty() {
                 continue;
             }
             let mut cnt = vec![0.0_f64; pal.len()];
-            for p in 0..n {
-                let (idx, _) = pal.find_closest_color_index(img.data()[p].to_f32());
-                cnt[idx] += if is_aa { edge.get_edge_weight(p) } else { 1.0 };
+            let pcols: Vec<[f32; 4]> = pal.colors.iter().map(|c| c.d).collect();
+            for (p, &cf) in px.iter().enumerate() {
+                let mut best = 0usize;
+                let mut best_d = dist_sq_f32(cf, pcols[0]);
+                for (j, &pc) in pcols.iter().enumerate().skip(1) {
+                    let d = dist_sq_f32(cf, pc);
+                    if d < best_d {
+                        best_d = d;
+                        best = j;
+                    }
+                }
+                cnt[best] += if is_aa { weights[p] as f64 } else { 1.0 };
             }
             f[51 + (k - 2)] = cnt.into_iter().reduce(f64::min).unwrap_or(0.0);
         }
@@ -310,16 +419,13 @@ impl PaletteFinder {
         self.initialize();
         self.find_peaks(img, edge, is_aa);
         if use_fixed && fixed_num_colors >= 1 {
-            if fixed_num_colors <= 12 {
-                // Always compute k=2..12 to preserve PRNG state parity (`VmController.c:4126`).
-                self.compute_all_palettes(12, img, edge, is_aa);
-                self.best_num_colors = fixed_num_colors;
-                self.candidate_palettes[fixed_num_colors].clone()
-            } else {
-                let (custom, _) = self.run_kmeans(fixed_num_colors, img, edge, is_aa);
-                self.best_num_colors = fixed_num_colors;
-                custom
-            }
+            // Post-v1.1 fast path: compute only the requested fixed palette directly.
+            let (px, weights) = preconvert_pixels_and_weights(img, edge, is_aa);
+            let seed = 0x9E37_79B9_7F4A_7C15 ^ (fixed_num_colors as u64);
+            let (custom, _) =
+                self.run_kmeans_preconverted(fixed_num_colors, img, &px, &weights, is_aa, false, seed);
+            self.best_num_colors = fixed_num_colors;
+            custom
         } else {
             self.compute_all_palettes(12, img, edge, is_aa);
             let f = self.compute_palette_features(img, edge, is_aa);

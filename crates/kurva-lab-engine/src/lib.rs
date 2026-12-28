@@ -19,6 +19,39 @@ use kurva_lab_segment::{
     init_pixel_segmentation_quadtree, run_over_segmentation, run_subpixel_segmentation,
 };
 
+use std::time::Instant;
+
+/// Per-stage wall-clock timings in milliseconds for profiling pipeline bottlenecks.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StageTimings {
+    pub classify_ms: f64,
+    pub edge_ms: f64,
+    pub palette_ms: f64,
+    pub pixel_seg_ms: f64,
+    pub subpixel_seg_ms: f64,
+    pub trace_ms: f64,
+    pub smooth_ms: f64,
+    pub bezier_fit_ms: f64,
+    pub total_ms: f64,
+}
+
+impl StageTimings {
+    pub fn format_line(&self) -> String {
+        format!(
+            "classify={:.2}ms edge={:.2}ms palette={:.2}ms pseg={:.2}ms subpixel={:.2}ms trace={:.2}ms smooth={:.2}ms bezier={:.2}ms total={:.2}ms",
+            self.classify_ms,
+            self.edge_ms,
+            self.palette_ms,
+            self.pixel_seg_ms,
+            self.subpixel_seg_ms,
+            self.trace_ms,
+            self.smooth_ms,
+            self.bezier_fit_ms,
+            self.total_ms
+        )
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct VectorEngine {
     pub raw_img: Array2<Color4<u8>>,
@@ -156,20 +189,33 @@ impl VectorEngine {
         ext: &str,
         detail_override: Option<DetailLevel>,
     ) -> ImageClassification {
+        self.run_auto_profiled(ext, detail_override).0
+    }
+
+    /// Runs full auto-classified vectorization and returns per-stage timings.
+    pub fn run_auto_profiled(
+        &mut self,
+        ext: &str,
+        detail_override: Option<DetailLevel>,
+    ) -> (ImageClassification, StageTimings) {
+        let t_cls = Instant::now();
         let mut cls = self.classify(ext);
+        let classify_ms = t_cls.elapsed().as_secs_f64() * 1000.0;
         if let Some(d) = detail_override {
             cls.quality = d;
         }
         let preset_code = cls.preset_code();
         let is_aa = cls.is_anti_aliased();
-        self.run_pipeline_with_preset(
+        let mut timings = self.run_pipeline_with_preset_profiled(
             cls.use_fixed_palette,
             cls.palette_num_colors,
             is_aa,
             preset_code,
             true,
         );
-        cls
+        timings.classify_ms = classify_ms;
+        timings.total_ms += classify_ms;
+        (cls, timings)
     }
 
     pub fn run_pipeline(&mut self, use_fixed_palette: bool, num_colors: usize, is_aa: bool) {
@@ -190,6 +236,27 @@ impl VectorEngine {
         preset_code: usize,
         run_classify_prng_pass: bool,
     ) {
+        let _ = self.run_pipeline_with_preset_profiled(
+            use_fixed_palette,
+            num_colors,
+            is_aa,
+            preset_code,
+            run_classify_prng_pass,
+        );
+    }
+
+    /// Runs the vectorization pipeline and returns per-stage wall-clock timings.
+    pub fn run_pipeline_with_preset_profiled(
+        &mut self,
+        use_fixed_palette: bool,
+        num_colors: usize,
+        is_aa: bool,
+        preset_code: usize,
+        run_classify_prng_pass: bool,
+    ) -> StageTimings {
+        let t_total = Instant::now();
+        let mut tm = StageTimings::default();
+
         reset_my_prng_vm(1);
         if (self.settings.transparency_mode == 1 || self.settings.transparency_mode == 2)
             && is_transparent(&self.raw_img)
@@ -199,16 +266,13 @@ impl VectorEngine {
         } else {
             self.work_img = self.raw_img.clone();
         }
+        let t_edge = Instant::now();
         self.edge_image.update(&self.work_img);
-        if run_classify_prng_pass {
-            let _ = self.load_preset(9);
-            self.palette_finder.initialize();
-            self.palette_finder
-                .find_peaks(&self.work_img, &self.edge_image, is_aa);
-            self.palette_finder
-                .compute_all_palettes(12, &self.work_img, &self.edge_image, is_aa);
-        }
+        tm.edge_ms = t_edge.elapsed().as_secs_f64() * 1000.0;
+
+        let t_pal = Instant::now();
         let (seg_params, sub_params, smooth_params, bez_params) = self.load_preset(preset_code);
+        let _ = run_classify_prng_pass;
         self.palette = self.palette_finder.execute(
             use_fixed_palette,
             num_colors,
@@ -216,6 +280,9 @@ impl VectorEngine {
             &self.edge_image,
             is_aa,
         );
+        tm.palette_ms = t_pal.elapsed().as_secs_f64() * 1000.0;
+
+        let t_pseg = Instant::now();
         let mut pseg = if !use_fixed_palette || is_aa {
             init_pixel_segmentation_quadtree(&self.work_img, &self.palette, seg_params.lambda_pre)
         } else {
@@ -232,6 +299,9 @@ impl VectorEngine {
             }
             pseg.palette = self.palette.clone();
         }
+        tm.pixel_seg_ms = t_pseg.elapsed().as_secs_f64() * 1000.0;
+
+        let t_sub = Instant::now();
         if is_aa {
             run_subpixel_segmentation(
                 &mut pseg,
@@ -242,8 +312,14 @@ impl VectorEngine {
                 true,
             );
         }
+        tm.subpixel_seg_ms = t_sub.elapsed().as_secs_f64() * 1000.0;
+
+        let t_trace = Instant::now();
         let seg_px: Vec<usize> = pseg.segments.iter().map(|s| s.num_pixels).collect();
         self.vector_image = trace_boundaries_ex(&pseg, is_aa);
+        tm.trace_ms = t_trace.elapsed().as_secs_f64() * 1000.0;
+
+        let t_smooth = Instant::now();
         if is_aa {
             smooth_contours_aa(
                 &mut self.vector_image,
@@ -256,9 +332,16 @@ impl VectorEngine {
         } else {
             smooth_contours(&mut self.vector_image, &seg_px, &smooth_params);
         }
+        tm.smooth_ms = t_smooth.elapsed().as_secs_f64() * 1000.0;
+
+        let t_bez = Instant::now();
         fit_contours_ex(&mut self.vector_image, &bez_params);
+        tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
+
         self.exporter_settings
             .set_num_vector_shapes(self.vector_image.regions.len());
+        tm.total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+        tm
     }
 
     pub fn export_svg_string(&self) -> String {

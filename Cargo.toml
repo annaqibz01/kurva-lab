@@ -25,6 +25,7 @@ kurva-lab-geom = { path = "crates/kurva-lab-geom" }
 kurva-lab-export = { path = "crates/kurva-lab-export" }
 kurva-lab-engine = { path = "crates/kurva-lab-engine" }
 kurva-lab-parity = { path = "crates/kurva-lab-parity" }
+rayon = "1.10"
 
 # Fast-iteration profiles for algorithm and architecture R&D
 [profile.dev]

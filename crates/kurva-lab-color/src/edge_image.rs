@@ -27,7 +27,9 @@ impl EdgeImage {
             return;
         }
         self.edge_data.reset(w, h);
-        const SQRT_12: f64 = 3.464_101_615_137_754_4;
+        const SCALE: f32 = 1.0 / 3.464_101_6_f32;
+        let data = src.data();
+        let out = self.edge_data.data_mut();
 
         for y in 0..h {
             let y1 = if y != 0 { y - 1 } else { (h - 1).min(y + 1) };
@@ -36,6 +38,9 @@ impl EdgeImage {
             } else {
                 y.saturating_sub(1)
             };
+            let row = y * w;
+            let row1 = y1 * w;
+            let row2 = y2 * w;
             for x in 0..w {
                 let x1 = if x != 0 { x - 1 } else { (w - 1).min(x + 1) };
                 let x2 = if x < w - 1 {
@@ -43,20 +48,21 @@ impl EdgeImage {
                 } else {
                     x.saturating_sub(1)
                 };
-                let c = src.get(x, y).to_f32();
-                let d2 = c.dist_sq_f64(src.get(x, y1).to_f32())
-                    + c.dist_sq_f64(src.get(x, y2).to_f32())
-                    + c.dist_sq_f64(src.get(x1, y).to_f32())
-                    + c.dist_sq_f64(src.get(x2, y).to_f32());
-                let scaled = (d2.sqrt() * 255.0) / SQRT_12;
-                let byte = if scaled < 0.0 {
-                    0
-                } else if scaled > 255.0 {
-                    255
-                } else {
-                    scaled as i32 as u8
+                let c = data[row + x].d;
+                let cu = [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32];
+                let dsq = |p: Color4<u8>| -> f32 {
+                    let d0 = cu[0] - p.d[0] as f32;
+                    let d1 = cu[1] - p.d[1] as f32;
+                    let d2 = cu[2] - p.d[2] as f32;
+                    let d3 = cu[3] - p.d[3] as f32;
+                    d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3
                 };
-                *self.edge_data.get_mut(x, y) = byte;
+                let d2 = dsq(data[row1 + x])
+                    + dsq(data[row2 + x])
+                    + dsq(data[row + x1])
+                    + dsq(data[row + x2]);
+                let scaled = d2.sqrt() * SCALE;
+                out[row + x] = scaled.clamp(0.0, 255.0) as u8;
             }
         }
     }
