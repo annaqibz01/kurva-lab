@@ -21,6 +21,8 @@ impl Default for EdgeImage {
 
 impl EdgeImage {
     pub fn update(&mut self, src: &Array2<Color4<u8>>) {
+        use rayon::prelude::*;
+
         let w = src.width();
         let h = src.height();
         if w == 0 || h == 0 {
@@ -31,7 +33,7 @@ impl EdgeImage {
         let data = src.data();
         let out = self.edge_data.data_mut();
 
-        for y in 0..h {
+        let compute_row = |y: usize, out_row: &mut [u8]| {
             let y1 = if y != 0 { y - 1 } else { (h - 1).min(y + 1) };
             let y2 = if y < h - 1 {
                 y + 1
@@ -41,7 +43,7 @@ impl EdgeImage {
             let row = y * w;
             let row1 = y1 * w;
             let row2 = y2 * w;
-            for x in 0..w {
+            for (x, dst) in out_row.iter_mut().enumerate().take(w) {
                 let x1 = if x != 0 { x - 1 } else { (w - 1).min(x + 1) };
                 let x2 = if x < w - 1 {
                     x + 1
@@ -61,8 +63,17 @@ impl EdgeImage {
                     + dsq(data[row2 + x])
                     + dsq(data[row + x1])
                     + dsq(data[row + x2]);
-                let scaled = d2.sqrt() * SCALE;
-                out[row + x] = scaled.clamp(0.0, 255.0) as u8;
+                *dst = (d2.sqrt() * SCALE).clamp(0.0, 255.0) as u8;
+            }
+        };
+
+        if w * h >= 32_768 {
+            out.par_chunks_mut(w)
+                .enumerate()
+                .for_each(|(y, out_row)| compute_row(y, out_row));
+        } else {
+            for (y, out_row) in out.chunks_mut(w).enumerate() {
+                compute_row(y, out_row);
             }
         }
     }

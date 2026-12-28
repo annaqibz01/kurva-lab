@@ -61,15 +61,6 @@ fn randomize_color_local(state: &mut u64) -> Color4<f32> {
     Color4::new(c0, c1, c2, 1.0_f32)
 }
 
-#[inline]
-fn dist_sq_f32(a: [f32; 4], b: [f32; 4]) -> f32 {
-    let d0 = a[0] - b[0];
-    let d1 = a[1] - b[1];
-    let d2 = a[2] - b[2];
-    let d3 = a[3] - b[3];
-    d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3
-}
-
 fn preconvert_pixels_and_weights(
     img: &Array2<Color4<u8>>,
     edge: &EdgeImage,
@@ -173,15 +164,7 @@ impl PaletteFinder {
             if is_aa {
                 for ((&cf, &wf), dst_assign) in px.iter().zip(weights.iter()).zip(assign.iter_mut())
                 {
-                    let mut best = 0usize;
-                    let mut best_d = dist_sq_f32(cf, centers[0]);
-                    for (j, &cen) in centers.iter().enumerate().skip(1) {
-                        let d = dist_sq_f32(cf, cen);
-                        if d < best_d {
-                            best_d = d;
-                            best = j;
-                        }
-                    }
+                    let (best, best_d) = kurva_lab_core::simd::nearest_center_f32(cf, &centers);
                     *dst_assign = best;
                     sse += best_d as f64;
                     let w = wf as f64;
@@ -194,15 +177,7 @@ impl PaletteFinder {
                 }
             } else {
                 for (&cf, dst_assign) in px.iter().zip(assign.iter_mut()) {
-                    let mut best = 0usize;
-                    let mut best_d = dist_sq_f32(cf, centers[0]);
-                    for (j, &cen) in centers.iter().enumerate().skip(1) {
-                        let d = dist_sq_f32(cf, cen);
-                        if d < best_d {
-                            best_d = d;
-                            best = j;
-                        }
-                    }
+                    let (best, best_d) = kurva_lab_core::simd::nearest_center_f32(cf, &centers);
                     *dst_assign = best;
                     sse += best_d as f64;
                     let sc = &mut sum_c[best];
@@ -243,13 +218,7 @@ impl PaletteFinder {
             if compute_cost && iter == 9 {
                 let mut final_sse = 0.0_f64;
                 for &cf in px {
-                    let mut best_d = dist_sq_f32(cf, centers[0]);
-                    for &cen in centers.iter().skip(1) {
-                        let d = dist_sq_f32(cf, cen);
-                        if d < best_d {
-                            best_d = d;
-                        }
-                    }
+                    let (_, best_d) = kurva_lab_core::simd::nearest_center_f32(cf, &centers);
                     final_sse += best_d as f64;
                 }
                 out_sse = final_sse;
@@ -392,15 +361,7 @@ impl PaletteFinder {
             let mut cnt = vec![0.0_f64; pal.len()];
             let pcols: Vec<[f32; 4]> = pal.colors.iter().map(|c| c.d).collect();
             for (p, &cf) in px.iter().enumerate() {
-                let mut best = 0usize;
-                let mut best_d = dist_sq_f32(cf, pcols[0]);
-                for (j, &pc) in pcols.iter().enumerate().skip(1) {
-                    let d = dist_sq_f32(cf, pc);
-                    if d < best_d {
-                        best_d = d;
-                        best = j;
-                    }
-                }
+                let (best, _) = kurva_lab_core::simd::nearest_center_f32(cf, &pcols);
                 cnt[best] += if is_aa { weights[p] as f64 } else { 1.0 };
             }
             f[51 + (k - 2)] = cnt.into_iter().reduce(f64::min).unwrap_or(0.0);
