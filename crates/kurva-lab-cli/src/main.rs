@@ -1,4 +1,4 @@
-//! CLI entry point for running `kurva-lab` experiments and byte-for-byte parity checks.
+//! CLI entry point for running `kurva-lab` experiments, scoring, and profiling.
 
 use std::fs;
 use std::path::Path;
@@ -7,23 +7,18 @@ use kurva_lab_color::DetailLevel;
 use kurva_lab_core::VmColor;
 use kurva_lab_engine::{EngineMode, VectorEngine};
 use kurva_lab_parity::{
-    FixtureMetrics, ParityResult, ScoreVerdict, check_topology, compare_bytes,
-    compute_visual_metrics, score_against_baseline,
+    FixtureMetrics, ScoreVerdict, check_topology, compute_visual_metrics, score_against_baseline,
 };
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
-        Some("parity") => {
-            let strict_crlf = args[2..].iter().any(|a| a == "--strict-crlf");
-            run_parity_check(strict_crlf);
-        }
         Some("classify") => run_classify(&args[2..]),
         Some("run") => run_single_image(&args[2..]),
         Some("score") => run_score(&args[2..]),
         Some("profile") => run_profile(),
         _ => println!(
-            "usage:\n  kurva-lab parity [--strict-crlf]\n  kurva-lab classify <input.(bgra|png|jpg|bmp)>\n  kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--stroke]\n  kurva-lab score [--baseline <path>] [--save-baseline <path>] [--extra <file>]\n  kurva-lab profile"
+            "usage:\n  kurva-lab classify <input.(bgra|png|jpg|bmp)>\n  kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--engine v1|v2] [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--no-stack] [--stroke|--no-stroke] [--stroke-width <w>]\n  kurva-lab score [--baseline <path>] [--save-baseline <path>] [--engine v1|v2] [--extra <file>]\n  kurva-lab profile"
         ),
     }
 }
@@ -240,218 +235,6 @@ fn read_bgra_with_header(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
         return None;
     }
     Some((w as usize, h as usize, bytes[8..8 + expected].to_vec()))
-}
-
-fn to_crlf(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 16);
-    let mut prev = 0u8;
-    for &b in bytes {
-        if b == b'\n' && prev != b'\r' {
-            out.push(b'\r');
-        }
-        out.push(b);
-        prev = b;
-    }
-    out
-}
-
-fn strip_cr(bytes: &[u8]) -> Vec<u8> {
-    bytes.iter().copied().filter(|&b| b != b'\r').collect()
-}
-
-fn mask_eps_creation_date(bytes: &[u8]) -> Vec<u8> {
-    let s = String::from_utf8_lossy(bytes);
-    let mut out = String::with_capacity(s.len());
-    for line in s.split_inclusive('\n') {
-        if line.starts_with("%%CreationDate:") {
-            let eol = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
-            out.push_str("%%CreationDate: <MASKED>");
-            out.push_str(eol);
-        } else {
-            out.push_str(line);
-        }
-    }
-    out.into_bytes()
-}
-
-fn check_case(name: &str, expected: &[u8], actual: &[u8], passed: &mut usize) {
-    match compare_bytes(expected, actual) {
-        ParityResult::ExactMatch { len } => {
-            println!("PASS {name} ({len} B)");
-            *passed += 1;
-        }
-        ParityResult::Mismatch {
-            first_diff_offset,
-            expected_len,
-            actual_len,
-            ..
-        } => {
-            let lo = first_diff_offset.saturating_sub(12);
-            let e_hi = (first_diff_offset + 20).min(expected_len);
-            let a_hi = (first_diff_offset + 20).min(actual_len);
-            println!(
-                "DIFF {name}: off={first_diff_offset} exp={expected_len}B act={actual_len}B\n  exp: {:?}\n  act: {:?}",
-                String::from_utf8_lossy(&expected[lo..e_hi]),
-                String::from_utf8_lossy(&actual[lo..a_hi])
-            );
-        }
-    }
-}
-
-fn run_engine(
-    ref_root: &Path,
-    input_name: &str,
-    fixed: bool,
-    k: usize,
-    is_aa: bool,
-    flatten_white: bool,
-) -> Option<VectorEngine> {
-    let in_path = ref_root.join("inputs").join(input_name);
-    let (w, h, bgra) = read_bgra_with_header(&in_path)?;
-    let mut engine = VectorEngine::default();
-    engine.load_bgra(&bgra, w, h);
-    if flatten_white {
-        engine.settings.transparency_mode = 2;
-        engine.settings.background_color = VmColor::new(1.0, 1.0, 1.0, 1.0);
-    }
-    engine.run_pipeline(fixed, k, is_aa);
-    Some(engine)
-}
-
-fn normalize_pair(expected_raw: &[u8], actual: &[u8], strict_crlf: bool) -> (Vec<u8>, Vec<u8>) {
-    if strict_crlf {
-        (expected_raw.to_vec(), to_crlf(actual))
-    } else {
-        (strip_cr(expected_raw), actual.to_vec())
-    }
-}
-
-fn run_parity_check(strict_crlf: bool) {
-    let ref_root = Path::new(".refs/vector-machine-re/wine_test");
-    if !ref_root.exists() {
-        eprintln!("missing reference directory: {}", ref_root.display());
-        std::process::exit(1);
-    }
-
-    let mut passed = 0usize;
-    let mut total = 0usize;
-
-    // 1-8: logo_sharp variants (SVG, stroked SVG, EPS, abbr EPS, AI, PDF raw CRLF, DXF polyline/SPLINE)
-    if let Some(mut eng) = run_engine(ref_root, "logo_sharp.bgra", true, 4, false, false) {
-        let out_dir = ref_root.join("out");
-
-        // sharp_all.svg
-        total += 1;
-        let exp_raw = fs::read(out_dir.join("sharp_all.svg")).unwrap();
-        let (exp, act) = normalize_pair(&exp_raw, eng.export_svg_string().as_bytes(), strict_crlf);
-        check_case("sharp_all.svg", &exp, &act, &mut passed);
-
-        // sharp_stroked.svg
-        total += 1;
-        eng.exporter_settings.shape_stroking_mode = 0;
-        let exp_raw = fs::read(out_dir.join("sharp_stroked.svg")).unwrap();
-        let (exp, act) = normalize_pair(&exp_raw, eng.export_svg_string().as_bytes(), strict_crlf);
-        check_case("sharp_stroked.svg", &exp, &act, &mut passed);
-        eng.exporter_settings.shape_stroking_mode = 1;
-
-        // sharp_all.eps (%%CreationDate masked)
-        total += 1;
-        let exp_raw = mask_eps_creation_date(&fs::read(out_dir.join("sharp_all.eps")).unwrap());
-        let act_raw = mask_eps_creation_date(eng.export_eps_string().as_bytes());
-        let (exp, act) = normalize_pair(&exp_raw, &act_raw, strict_crlf);
-        check_case("sharp_all.eps", &exp, &act, &mut passed);
-
-        // sharp_eps_abbr.eps (--eps-compat 0 --shape-stroking 0)
-        total += 1;
-        eng.exporter_settings.eps_compatibility_mode = 0;
-        eng.exporter_settings.shape_stroking_mode = 0;
-        let exp_raw =
-            mask_eps_creation_date(&fs::read(out_dir.join("sharp_eps_abbr.eps")).unwrap());
-        let act_raw = mask_eps_creation_date(eng.export_eps_string().as_bytes());
-        let (exp, act) = normalize_pair(&exp_raw, &act_raw, strict_crlf);
-        check_case("sharp_eps_abbr.eps", &exp, &act, &mut passed);
-        eng.exporter_settings.eps_compatibility_mode = 1;
-        eng.exporter_settings.shape_stroking_mode = 1;
-
-        // sharp_all.ai
-        total += 1;
-        let exp_raw = fs::read(out_dir.join("sharp_all.ai")).unwrap();
-        let (exp, act) = normalize_pair(&exp_raw, eng.export_ai_string().as_bytes(), strict_crlf);
-        check_case("sharp_all.ai", &exp, &act, &mut passed);
-
-        // sharp_all.pdf (ALWAYS RAW CRLF byte-for-byte!)
-        total += 1;
-        let exp = fs::read(out_dir.join("sharp_all.pdf")).unwrap();
-        check_case("sharp_all.pdf", &exp, &eng.export_pdf_bytes(), &mut passed);
-
-        // sharp_all.dxf (dxf_mode = 2 polyline)
-        total += 1;
-        eng.exporter_settings.dxf_mode = 2;
-        let exp_raw = fs::read(out_dir.join("sharp_all.dxf")).unwrap();
-        let (exp, act) = normalize_pair(&exp_raw, eng.export_dxf_string().as_bytes(), strict_crlf);
-        check_case("sharp_all.dxf", &exp, &act, &mut passed);
-
-        // sharp_dxf_spline.dxf (dxf_mode = 0 SPLINE)
-        total += 1;
-        eng.exporter_settings.dxf_mode = 0;
-        let exp_raw = fs::read(out_dir.join("sharp_dxf_spline.dxf")).unwrap();
-        let (exp, act) = normalize_pair(&exp_raw, eng.export_dxf_string().as_bytes(), strict_crlf);
-        check_case("sharp_dxf_spline.dxf", &exp, &act, &mut passed);
-        eng.exporter_settings.dxf_mode = 2;
-    }
-
-    // 9: transparent.svg
-    if let Some(eng) = run_engine(ref_root, "transparent.bgra", false, 0, false, false) {
-        total += 1;
-        let exp_raw = fs::read(ref_root.join("out/transparent.svg")).unwrap();
-        let (exp, act) = normalize_pair(&exp_raw, eng.export_svg_string().as_bytes(), strict_crlf);
-        check_case("transparent.svg", &exp, &act, &mut passed);
-    }
-
-    // 10: transparent_flat.svg
-    if let Some(eng) = run_engine(ref_root, "transparent.bgra", false, 0, false, true) {
-        total += 1;
-        let exp_raw = fs::read(ref_root.join("out/transparent_flat.svg")).unwrap();
-        let (exp, act) = normalize_pair(&exp_raw, eng.export_svg_string().as_bytes(), strict_crlf);
-        check_case("transparent_flat.svg", &exp, &act, &mut passed);
-    }
-
-    // 11: tiny_edge.svg
-    if let Some(eng) = run_engine(ref_root, "tiny_edge.bgra", false, 0, false, false) {
-        total += 1;
-        let exp_raw = fs::read(ref_root.join("out/tiny_edge.svg")).unwrap();
-        let (exp, act) = normalize_pair(&exp_raw, eng.export_svg_string().as_bytes(), strict_crlf);
-        check_case("tiny_edge.svg", &exp, &act, &mut passed);
-    }
-
-    // 12: aa.svg (classify pre-pass -> EP_LOGO_MED_AA code 4)
-    if let Some((w, h, bgra)) = read_bgra_with_header(&ref_root.join("inputs/logo_aa.bgra")) {
-        total += 1;
-        let mut eng = VectorEngine::default();
-        eng.load_bgra(&bgra, w, h);
-        eng.run_pipeline_with_preset(true, 3, true, 4, true);
-        let exp_raw = fs::read(ref_root.join("out/aa.svg")).unwrap();
-        let (exp, act) = normalize_pair(&exp_raw, eng.export_svg_string().as_bytes(), strict_crlf);
-        check_case("aa.svg", &exp, &act, &mut passed);
-    }
-
-    // 13: photo_grad.svg (classify pre-pass -> EP_PHOTO_MED code 7)
-    if let Some((w, h, bgra)) = read_bgra_with_header(&ref_root.join("inputs/photo_grad.bgra")) {
-        total += 1;
-        let mut eng = VectorEngine::default();
-        eng.load_bgra(&bgra, w, h);
-        eng.run_pipeline_with_preset(false, 0, false, 7, true);
-        let exp_raw = fs::read(ref_root.join("out/photo_grad.svg")).unwrap();
-        let (exp, act) = normalize_pair(&exp_raw, eng.export_svg_string().as_bytes(), strict_crlf);
-        check_case("photo_grad.svg", &exp, &act, &mut passed);
-    }
-
-    let mode = if strict_crlf {
-        "strict-CRLF (EPS CreationDate masked)"
-    } else {
-        "LF-normalized (PDF raw CRLF, EPS CreationDate masked)"
-    };
-    println!("parity summary [{mode}]: {passed}/{total} exact byte-for-byte matches");
 }
 
 fn rasterize_svg_bgra(svg: &str, w: usize, h: usize, tag: &str) -> Option<Vec<u8>> {

@@ -15,15 +15,15 @@ fn hex_rgba(c: Color4<u8>) -> String {
 }
 
 /// Computes an adaptive same-color stroke width that seals SVG anti-aliasing
-/// conflation seams across desktop and mobile viewports without bloating tiny icons.
+/// conflation seams across desktop and mobile viewports without bleeding tiny icons.
 ///
-/// - Tiny assets (`min_dim <= 64`): `0.09375` (keeps 1px edges crisp)
+/// - Tiny assets (`min_dim <= 64`): `0.0` (no adaptive stroke; keeps integer-aligned edges crisp)
 /// - Larger assets: `(min_dim / 900.0).clamp(0.35, 1.50)` (e.g. `1086px -> 1.207`)
 #[inline]
 pub fn adaptive_stroke_width(width: usize, height: usize) -> f64 {
     let min_dim = width.min(height) as f64;
     if min_dim <= 64.0 {
-        0.09375
+        0.0
     } else {
         (min_dim / 900.0).clamp(0.35, 1.50)
     }
@@ -43,11 +43,10 @@ fn format_stroke_attrs(
     } else {
         settings.stroke_width
     };
-    let width_str = if (effective_width - 0.09375).abs() < 1e-12 {
-        "0.09375".to_string()
-    } else {
-        format!("{effective_width:.3}")
-    };
+    if effective_width <= 0.0 {
+        return String::new();
+    }
+    let width_str = format!("{effective_width:.3}");
     if settings.stroke_round_join {
         format!(" stroke=\"#{rgb}\" stroke-width=\"{width_str}\" stroke-linejoin=\"round\"")
     } else {
@@ -182,4 +181,55 @@ fn write_curve(out: &mut String, cp: &[Vec2<f64>; 4], move_to: bool) {
         " C {:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
         cp[1].x, cp[1].y, cp[2].x, cp[2].y, cp[3].x, cp[3].y
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_stroke_disabled_for_tiny_assets() {
+        assert_eq!(adaptive_stroke_width(16, 16), 0.0);
+        assert_eq!(adaptive_stroke_width(64, 128), 0.0);
+
+        let settings = ExporterSettings {
+            shape_stroking_mode: 0,
+            stroke_width: 0.0,
+            stroke_round_join: true,
+            ..ExporterSettings::default()
+        };
+        assert_eq!(format_stroke_attrs("000000", &settings, 16, 16), "");
+    }
+
+    #[test]
+    fn adaptive_stroke_kept_for_larger_assets() {
+        assert!((adaptive_stroke_width(128, 128) - 0.35).abs() < 1e-12);
+        assert!((adaptive_stroke_width(1086, 1448) - (1086.0 / 900.0)).abs() < 1e-12);
+        assert!((adaptive_stroke_width(2000, 2000) - 1.50).abs() < 1e-12);
+
+        let settings = ExporterSettings {
+            shape_stroking_mode: 0,
+            stroke_width: 0.0,
+            stroke_round_join: true,
+            ..ExporterSettings::default()
+        };
+        assert_eq!(
+            format_stroke_attrs("000000", &settings, 128, 128),
+            " stroke=\"#000000\" stroke-width=\"0.350\" stroke-linejoin=\"round\""
+        );
+    }
+
+    #[test]
+    fn explicit_stroke_width_overrides_tiny_asset_guard() {
+        let settings = ExporterSettings {
+            shape_stroking_mode: 0,
+            stroke_width: 0.5,
+            stroke_round_join: false,
+            ..ExporterSettings::default()
+        };
+        assert_eq!(
+            format_stroke_attrs("ff0000", &settings, 16, 16),
+            " stroke=\"#ff0000\" stroke-width=\"0.500\""
+        );
+    }
 }
