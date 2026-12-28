@@ -1,4 +1,5 @@
 /target
+/.refs
 **/*.rs.bk
 *.pdb
 .DS_Store

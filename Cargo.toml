@@ -1,17 +1,29 @@
-[package]
-name = "kurva-lab"
+[workspace]
+resolver = "2"
+members = [
+    "crates/kurva-lab-core",
+    "crates/kurva-lab-parity",
+    "crates/kurva-lab-cli",
+]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 publish = false
+repository = "https://github.com/annaqibz01/kurva-lab"
 
-# Fast iteration profiles for algorithm & architecture R&D
+[workspace.dependencies]
+kurva-lab-core = { path = "crates/kurva-lab-core" }
+kurva-lab-parity = { path = "crates/kurva-lab-parity" }
+
+# Fast-iteration profiles for algorithm and architecture R&D
 [profile.dev]
 opt-level = 0
-debug = 1          # Line tables only: faster linking & smaller target/
+debug = 1          # Line tables only: faster linking and smaller target/
 incremental = true
 
 [profile.dev.package."*"]
-opt-level = 2      # Keep dependencies fast while local code compiles quickly
+opt-level = 2      # Keep dependencies fast while local crates compile quickly
 
 [profile.release]
 lto = "thin"

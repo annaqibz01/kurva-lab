@@ -3,5 +3,16 @@
 version = 4
 
 [[package]]
-name = "kurva-lab"
+name = "kurva-lab-cli"
+version = "0.1.0"
+dependencies = [
+ "kurva-lab-core",
+]
+
+[[package]]
+name = "kurva-lab-core"
+version = "0.1.0"
+
+[[package]]
+name = "kurva-lab-parity"
 version = "0.1.0"

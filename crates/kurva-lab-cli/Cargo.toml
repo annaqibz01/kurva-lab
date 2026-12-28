@@ -1,0 +1,13 @@
+[package]
+name = "kurva-lab-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "kurva-lab"
+path = "src/main.rs"
+
+[dependencies]
+kurva-lab-core.workspace = true
