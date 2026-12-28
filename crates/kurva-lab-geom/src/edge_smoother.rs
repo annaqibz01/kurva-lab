@@ -5,8 +5,10 @@
 //! inversion during line search.
 
 use kurva_lab_core::{
-    Array2, Color4, OptimizerSettings, Palette, PixelMap, Vec2, VectorGraph, VectorImage,
+    Array2, Color4, OptimizerSettings, Palette, PixelMap, SharedEdge, Vec2, VectorGraph,
+    VectorImage,
 };
+use rayon::prelude::*;
 
 use crate::contour_smoother::{
     ContourSmootherParams, dot_gg, is_probably_punctured_node, node_displacement_sq,
@@ -15,6 +17,30 @@ use crate::exact_gm::ExactGmEngine;
 use crate::graph_builder::{
     split_graph_at_corners, sync_nodes_to_vector_image, sync_positions_to_vector_image,
 };
+
+/// Parameters for corner-preserving Taubin (lambda/mu) non-shrinking fairing.
+#[derive(Debug, Clone, Copy)]
+pub struct TaubinParams {
+    /// Number of (lambda, mu) shrink-inflate smoothing iterations.
+    pub iterations: usize,
+    /// Positive shrink weight.
+    pub lambda: f64,
+    /// Negative inflate weight (satisfies 1/lambda + 1/mu > 0 for non-shrinking passband).
+    pub mu: f64,
+    /// Maximum radial displacement from `init_pos` (pixels).
+    pub max_disp: f64,
+}
+
+impl Default for TaubinParams {
+    fn default() -> Self {
+        Self {
+            iterations: 2,
+            lambda: 0.35,
+            mu: -0.37,
+            max_disp: 0.65,
+        }
+    }
+}
 
 struct GmCtx<'a> {
     gm: &'a mut ExactGmEngine,
@@ -234,6 +260,78 @@ fn add_triplet_scaled(
     grad[i_next * 2 + 1] += gny;
 }
 
+fn edge_prior_potential(
+    edge: &SharedEdge,
+    graph: &VectorGraph,
+    len_w: f64,
+    prior_is_quad: bool,
+) -> f64 {
+    let m = edge.nodes.len();
+    if m < 3 {
+        return 0.0;
+    }
+    // Weight = 2.0 when shared by two faces, 1.0 on image border.
+    let face_mult = if !edge.is_border && edge.left_face >= 0 && edge.right_face >= 0 {
+        2.0
+    } else {
+        1.0
+    };
+    let small_face = (edge.right_face >= 0
+        && graph
+            .face_pixel_counts
+            .get(edge.right_face as usize)
+            .is_some_and(|&c| c < 8))
+        || (edge.left_face >= 0
+            && graph
+                .face_pixel_counts
+                .get(edge.left_face as usize)
+                .is_some_and(|&c| c < 8));
+
+    let mut edge_tot = 0.0_f64;
+    if edge.is_closed_loop {
+        let n = m - 1;
+        if n < 3 {
+            return 0.0;
+        }
+        for k in 0..n {
+            if (edge.corner_flags[k] & 1) != 0 && !small_face {
+                continue;
+            }
+            let kp = if k == 0 { n - 1 } else { k - 1 };
+            let kn = (k + 1) % n;
+            let p0 = graph.nodes[edge.nodes[kp].0 as usize].pos;
+            let p1 = graph.nodes[edge.nodes[k].0 as usize].pos;
+            let p2 = graph.nodes[edge.nodes[kn].0 as usize].pos;
+            let s0 = edge.step_lengths[k].max(1) as f64;
+            let s1 = edge.step_lengths[kn].max(1) as f64;
+            let e = if small_face || prior_is_quad {
+                quad_prior_pot_pts(p0, p1, p2, s0, s1)
+            } else {
+                ang_prior_pot_pts(p0, p1, p2, 1.0 / s0, 1.0 / s1, len_w)
+            };
+            edge_tot += e * face_mult;
+        }
+    } else {
+        for k in 1..(m - 1) {
+            if (edge.corner_flags[k] & 1) != 0 && !small_face {
+                continue;
+            }
+            let p0 = graph.nodes[edge.nodes[k - 1].0 as usize].pos;
+            let p1 = graph.nodes[edge.nodes[k].0 as usize].pos;
+            let p2 = graph.nodes[edge.nodes[k + 1].0 as usize].pos;
+            let s0 = edge.step_lengths[k].max(1) as f64;
+            let s1 = edge.step_lengths[k + 1].max(1) as f64;
+            let e = if small_face || prior_is_quad {
+                quad_prior_pot_pts(p0, p1, p2, s0, s1)
+            } else {
+                ang_prior_pot_pts(p0, p1, p2, 1.0 / s0, 1.0 / s1, len_w)
+            };
+            edge_tot += e * face_mult;
+        }
+    }
+    edge_tot
+}
+
 /// Evaluates prior potential once per unique [`SharedEdge`] (2x weight for interior shared edges).
 fn find_potential_graph(
     graph: &VectorGraph,
@@ -245,72 +343,19 @@ fn find_potential_graph(
     let wp = params.prior_strengths[phase];
     let len_w = params.length_penalty_weights[phase];
     let prior_is_quad = params.prior_types[phase] == 0;
-    let mut tot = 0.0_f64;
-
-    for edge in &graph.edges {
-        let m = edge.nodes.len();
-        if m < 3 {
-            continue;
-        }
-        // Weight = 2.0 when shared by two faces, 1.0 on image border.
-        let face_mult = if !edge.is_border && edge.left_face >= 0 && edge.right_face >= 0 {
-            2.0
-        } else {
-            1.0
-        };
-        let small_face = (edge.right_face >= 0
-            && graph
-                .face_pixel_counts
-                .get(edge.right_face as usize)
-                .is_some_and(|&c| c < 8))
-            || (edge.left_face >= 0
-                && graph
-                    .face_pixel_counts
-                    .get(edge.left_face as usize)
-                    .is_some_and(|&c| c < 8));
-
-        if edge.is_closed_loop {
-            let n = m - 1;
-            if n < 3 {
-                continue;
-            }
-            for k in 0..n {
-                if (edge.corner_flags[k] & 1) != 0 && !small_face {
-                    continue;
-                }
-                let kp = if k == 0 { n - 1 } else { k - 1 };
-                let kn = (k + 1) % n;
-                let p0 = graph.nodes[edge.nodes[kp].0 as usize].pos;
-                let p1 = graph.nodes[edge.nodes[k].0 as usize].pos;
-                let p2 = graph.nodes[edge.nodes[kn].0 as usize].pos;
-                let s0 = edge.step_lengths[k].max(1) as f64;
-                let s1 = edge.step_lengths[kn].max(1) as f64;
-                let e = if small_face || prior_is_quad {
-                    quad_prior_pot_pts(p0, p1, p2, s0, s1)
-                } else {
-                    ang_prior_pot_pts(p0, p1, p2, 1.0 / s0, 1.0 / s1, len_w)
-                };
-                tot += e * face_mult;
-            }
-        } else {
-            for k in 1..(m - 1) {
-                if (edge.corner_flags[k] & 1) != 0 && !small_face {
-                    continue;
-                }
-                let p0 = graph.nodes[edge.nodes[k - 1].0 as usize].pos;
-                let p1 = graph.nodes[edge.nodes[k].0 as usize].pos;
-                let p2 = graph.nodes[edge.nodes[k + 1].0 as usize].pos;
-                let s0 = edge.step_lengths[k].max(1) as f64;
-                let s1 = edge.step_lengths[k + 1].max(1) as f64;
-                let e = if small_face || prior_is_quad {
-                    quad_prior_pot_pts(p0, p1, p2, s0, s1)
-                } else {
-                    ang_prior_pot_pts(p0, p1, p2, 1.0 / s0, 1.0 / s1, len_w)
-                };
-                tot += e * face_mult;
-            }
-        }
-    }
+    let mut tot: f64 = if graph.edges.len() >= 256 && graph.nodes.len() >= 16_384 {
+        graph
+            .edges
+            .par_iter()
+            .map(|edge| edge_prior_potential(edge, graph, len_w, prior_is_quad))
+            .sum()
+    } else {
+        graph
+            .edges
+            .iter()
+            .map(|edge| edge_prior_potential(edge, graph, len_w, prior_is_quad))
+            .sum()
+    };
     tot *= wp;
 
     // Air pressure term for very small faces (< 8 pixels).
@@ -611,6 +656,140 @@ fn puncture_corners_graph(graph: &mut VectorGraph) {
     split_graph_at_corners(graph);
 }
 
+#[inline]
+fn clamp_node_disp(pos: Vec2<f64>, init: Vec2<f64>, max_disp: f64) -> Vec2<f64> {
+    let dx = pos.x - init.x;
+    let dy = pos.y - init.y;
+    let d2 = dx * dx + dy * dy;
+    let md2 = max_disp * max_disp;
+    if d2 > md2 && d2 > 1e-18 {
+        let s = max_disp / d2.sqrt();
+        Vec2::new(init.x + dx * s, init.y + dy * s)
+    } else {
+        pos
+    }
+}
+
+fn taubin_substep(
+    graph: &mut VectorGraph,
+    weight: f64,
+    max_disp: f64,
+    cur_pos: &mut Vec<Vec2<f64>>,
+) {
+    let w = graph.width as f64;
+    let h = graph.height as f64;
+    cur_pos.clear();
+    cur_pos.extend(graph.nodes.iter().map(|nd| nd.pos));
+
+    for edge in &graph.edges {
+        let m = edge.nodes.len();
+        if edge.is_closed_loop {
+            let n = m - 1;
+            if n < 6 {
+                continue;
+            }
+            for k in 0..n {
+                if edge.corner_flags.get(k).is_some_and(|&f| (f & 1) != 0) {
+                    continue;
+                }
+                let nid = edge.nodes[k].0 as usize;
+                let init = graph.nodes[nid].init_pos;
+                if init.x <= 0.0 || init.x >= w || init.y <= 0.0 || init.y >= h {
+                    continue;
+                }
+                let kp = if k == 0 { n - 1 } else { k - 1 };
+                let kn = (k + 1) % n;
+                let p0 = cur_pos[edge.nodes[kp].0 as usize];
+                let p1 = cur_pos[nid];
+                let p2 = cur_pos[edge.nodes[kn].0 as usize];
+                let l0 = p1.sub(p0).norm();
+                let l1 = p2.sub(p1).norm();
+                let (lap_x, lap_y) = if l0 + l1 > 1e-9 {
+                    let denom = l0 + l1;
+                    // Inverse-chord weighted Laplacian: (l1*p0 + l0*p2)/(l0+l1) - p1
+                    (
+                        (l1 * p0.x + l0 * p2.x) / denom - p1.x,
+                        (l1 * p0.y + l0 * p2.y) / denom - p1.y,
+                    )
+                } else {
+                    (0.5 * (p0.x + p2.x) - p1.x, 0.5 * (p0.y + p2.y) - p1.y)
+                };
+                let cand = Vec2::new(p1.x + weight * lap_x, p1.y + weight * lap_y);
+                let mut clamped = clamp_node_disp(cand, init, max_disp);
+                if (graph.nodes[nid].flags & 0x04) != 0 {
+                    clamped.x = clamped.x.clamp(0.01, w - 0.01);
+                    clamped.y = clamped.y.clamp(0.01, h - 0.01);
+                }
+                graph.nodes[nid].pos = clamped;
+            }
+        } else {
+            if m < 5 {
+                continue;
+            }
+            for k in 1..(m - 1) {
+                if edge.corner_flags.get(k).is_some_and(|&f| (f & 1) != 0) {
+                    continue;
+                }
+                let nid = edge.nodes[k].0 as usize;
+                let init = graph.nodes[nid].init_pos;
+                if init.x <= 0.0 || init.x >= w || init.y <= 0.0 || init.y >= h {
+                    continue;
+                }
+                let p0 = cur_pos[edge.nodes[k - 1].0 as usize];
+                let p1 = cur_pos[nid];
+                let p2 = cur_pos[edge.nodes[k + 1].0 as usize];
+                let l0 = p1.sub(p0).norm();
+                let l1 = p2.sub(p1).norm();
+                let (lap_x, lap_y) = if l0 + l1 > 1e-9 {
+                    let denom = l0 + l1;
+                    (
+                        (l1 * p0.x + l0 * p2.x) / denom - p1.x,
+                        (l1 * p0.y + l0 * p2.y) / denom - p1.y,
+                    )
+                } else {
+                    (0.5 * (p0.x + p2.x) - p1.x, 0.5 * (p0.y + p2.y) - p1.y)
+                };
+                let cand = Vec2::new(p1.x + weight * lap_x, p1.y + weight * lap_y);
+                let mut clamped = clamp_node_disp(cand, init, max_disp);
+                if (graph.nodes[nid].flags & 0x04) != 0 {
+                    clamped.x = clamped.x.clamp(0.01, w - 0.01);
+                    clamped.y = clamped.y.clamp(0.01, h - 0.01);
+                }
+                graph.nodes[nid].pos = clamped;
+            }
+        }
+    }
+}
+
+/// Applies corner-preserving Taubin (lambda/mu) non-shrinking smoothing with
+/// fold-over / area-inversion rollback per iteration.
+pub fn taubin_smooth_graph(
+    graph: &mut VectorGraph,
+    init_areas: &[f64],
+    area_buf: &mut [f64],
+    params: &TaubinParams,
+) {
+    if params.iterations == 0 || graph.nodes.is_empty() {
+        return;
+    }
+    let mut backup_pos = Vec::with_capacity(graph.nodes.len());
+    let mut cur_pos = Vec::with_capacity(graph.nodes.len());
+    for _ in 0..params.iterations {
+        backup_pos.clear();
+        backup_pos.extend(graph.nodes.iter().map(|nd| nd.pos));
+
+        taubin_substep(graph, params.lambda, params.max_disp, &mut cur_pos);
+        taubin_substep(graph, params.mu, params.max_disp, &mut cur_pos);
+
+        if has_area_inversion_fast(graph, init_areas, area_buf) {
+            for (nd, &pos) in graph.nodes.iter_mut().zip(backup_pos.iter()) {
+                nd.pos = pos;
+            }
+            break;
+        }
+    }
+}
+
 fn smooth_graph_inner(
     graph: &mut VectorGraph,
     vi: &mut VectorImage,
@@ -658,6 +837,8 @@ fn smooth_graph_inner(
             puncture_corners_graph(graph);
         }
     }
+
+    taubin_smooth_graph(graph, &init_areas, &mut area_buf, &TaubinParams::default());
 
     sync_nodes_to_vector_image(graph, vi);
 }
@@ -1088,5 +1269,123 @@ mod tests {
             let ref_a = graph.face_signed_area(r);
             assert!((fa - ref_a).abs() < 1e-12, "face {r}: fast={fa} ref={ref_a}");
         }
+    }
+
+    #[test]
+    fn taubin_preserves_circle_radius_without_shrinking() {
+        let n = 24usize;
+        let (cx, cy, base_r) = (20.0_f64, 20.0_f64, 10.0_f64);
+        let mut nodes = Vec::with_capacity(n);
+        for k in 0..n {
+            let ang = std::f64::consts::TAU * (k as f64) / (n as f64);
+            let jitter = if k % 2 == 0 { 0.45 } else { -0.45 };
+            let r = base_r + jitter;
+            nodes.push(make_node(cx + r * ang.cos(), cy + r * ang.sin(), 0));
+        }
+        let mut chain: Vec<kurva_lab_core::NodeId> =
+            (0..n as u32).map(kurva_lab_core::NodeId).collect();
+        chain.push(kurva_lab_core::NodeId(0));
+        let mut graph = VectorGraph {
+            width: 40,
+            height: 40,
+            nodes,
+            edges: vec![SharedEdge {
+                id: kurva_lab_core::EdgeId(0),
+                start_node: kurva_lab_core::NodeId(0),
+                end_node: kurva_lab_core::NodeId(0),
+                nodes: chain,
+                step_lengths: vec![1; n + 1],
+                right_face: 0,
+                left_face: -1,
+                half_edges: [kurva_lab_core::HalfEdgeId(0), kurva_lab_core::HalfEdgeId(1)],
+                fitted_segments: Vec::new(),
+                is_border: false,
+                is_closed_loop: true,
+                corner_flags: vec![0; n + 1],
+            }],
+            face_loops: vec![kurva_lab_core::FaceLoop {
+                half_edges: vec![kurva_lab_core::HalfEdgeId(0)],
+                is_hole: false,
+            }],
+            face_pixel_counts: vec![314],
+            ..VectorGraph::default()
+        };
+
+        let mut init_areas = vec![0.0; 1];
+        compute_all_face_areas_fast(&graph, &mut init_areas);
+        let mut area_buf = vec![0.0; 1];
+
+        taubin_smooth_graph(
+            &mut graph,
+            &init_areas,
+            &mut area_buf,
+            &TaubinParams::default(),
+        );
+
+        let radii: Vec<f64> = graph
+            .nodes
+            .iter()
+            .map(|nd| ((nd.pos.x - cx).powi(2) + (nd.pos.y - cy).powi(2)).sqrt())
+            .collect();
+        let mean_r = radii.iter().sum::<f64>() / n as f64;
+        let max_dev = radii
+            .iter()
+            .map(|r| (r - base_r).abs())
+            .fold(0.0_f64, f64::max);
+
+        assert!(
+            (mean_r - base_r).abs() / base_r < 0.02,
+            "mean radius shrunk too much: {mean_r} vs {base_r}"
+        );
+        assert!(
+            max_dev < 0.35,
+            "expected jitter damping below 0.35, got max_dev={max_dev}"
+        );
+    }
+
+    #[test]
+    fn taubin_pins_endpoints_and_corners() {
+        let nodes = vec![
+            make_node(2.0, 10.0, 3), // endpoint 0
+            make_node(5.0, 10.4, 0),
+            make_node(8.0, 12.0, 3), // corner at k=2
+            make_node(11.0, 10.4, 0),
+            make_node(14.0, 10.0, 3), // endpoint 4
+        ];
+        let mut graph = VectorGraph {
+            width: 20,
+            height: 20,
+            nodes,
+            edges: vec![SharedEdge {
+                id: kurva_lab_core::EdgeId(0),
+                start_node: kurva_lab_core::NodeId(0),
+                end_node: kurva_lab_core::NodeId(4),
+                nodes: (0..5).map(kurva_lab_core::NodeId).collect(),
+                step_lengths: vec![1; 5],
+                right_face: 0,
+                left_face: 1,
+                half_edges: [kurva_lab_core::HalfEdgeId(0), kurva_lab_core::HalfEdgeId(1)],
+                fitted_segments: Vec::new(),
+                is_border: false,
+                is_closed_loop: false,
+                corner_flags: vec![1, 0, 1, 0, 1],
+            }],
+            face_loops: vec![],
+            face_pixel_counts: vec![],
+            ..VectorGraph::default()
+        };
+
+        let init_areas = vec![];
+        let mut area_buf = vec![];
+        taubin_smooth_graph(
+            &mut graph,
+            &init_areas,
+            &mut area_buf,
+            &TaubinParams::default(),
+        );
+
+        assert_eq!(graph.nodes[0].pos, graph.nodes[0].init_pos);
+        assert_eq!(graph.nodes[2].pos, graph.nodes[2].init_pos);
+        assert_eq!(graph.nodes[4].pos, graph.nodes[4].init_pos);
     }
 }

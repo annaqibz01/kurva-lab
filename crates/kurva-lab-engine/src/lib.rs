@@ -12,9 +12,10 @@ use kurva_lab_core::{
 };
 use kurva_lab_export::{export_ai, export_dxf, export_eps, export_pdf, export_svg};
 use kurva_lab_geom::{
-    BezierFitterParams, ContourSmootherParams, build_vector_graph, fit_contours_ex,
-    fit_graph_edges_adaptive, materialize_to_vector_image, smooth_contours, smooth_contours_aa,
-    smooth_graph, smooth_graph_aa, trace_boundaries_ex,
+    BezierFitterParams, BezierSplatParams, ContourSmootherParams, build_vector_graph,
+    fit_contours_ex, fit_graph_edges_adaptive, materialize_to_vector_image,
+    refine_graph_bezier_splat, smooth_contours, smooth_contours_aa, smooth_graph, smooth_graph_aa,
+    trace_boundaries_ex,
 };
 use kurva_lab_segment::{
     PixelSegmenterParams, SubPixelSegmenterParams, init_pixel_segmentation,
@@ -44,13 +45,14 @@ pub struct StageTimings {
     pub graph_build_ms: f64,
     pub smooth_ms: f64,
     pub bezier_fit_ms: f64,
+    pub splat_ms: f64,
     pub total_ms: f64,
 }
 
 impl StageTimings {
     pub fn format_line(&self) -> String {
         format!(
-            "classify={:.2}ms edge={:.2}ms palette={:.2}ms pseg={:.2}ms subpixel={:.2}ms trace={:.2}ms graph={:.2}ms smooth={:.2}ms bezier={:.2}ms total={:.2}ms",
+            "classify={:.2}ms edge={:.2}ms palette={:.2}ms pseg={:.2}ms subpixel={:.2}ms trace={:.2}ms graph={:.2}ms smooth={:.2}ms bezier={:.2}ms splat={:.2}ms total={:.2}ms",
             self.classify_ms,
             self.edge_ms,
             self.palette_ms,
@@ -60,6 +62,7 @@ impl StageTimings {
             self.graph_build_ms,
             self.smooth_ms,
             self.bezier_fit_ms,
+            self.splat_ms,
             self.total_ms
         )
     }
@@ -389,8 +392,20 @@ impl VectorEngine {
                 let region_colors: Vec<Color4<u8>> =
                     self.vector_image.regions.iter().map(|r| r.color).collect();
                 fit_graph_edges_adaptive(&mut graph, &bez_params, &region_colors);
-                materialize_to_vector_image(&graph, &mut self.vector_image);
                 tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
+
+                let t_splat = Instant::now();
+                if is_aa {
+                    refine_graph_bezier_splat(
+                        &mut graph,
+                        &self.work_img,
+                        &region_colors,
+                        &BezierSplatParams::default(),
+                    );
+                }
+                tm.splat_ms = t_splat.elapsed().as_secs_f64() * 1000.0;
+
+                materialize_to_vector_image(&graph, &mut self.vector_image);
 
                 self.vector_graph = Some(graph);
             }
