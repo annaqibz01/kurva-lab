@@ -1,6 +1,7 @@
 //! Boundary tracing, contour smoothing, and cubic Bezier fitting for `kurva-lab`.
 
 pub mod bezier_fitter;
+pub mod bezier_splat;
 pub mod boundary_tracer;
 pub mod contour_smoother;
 pub mod edge_fitter;
@@ -9,13 +10,14 @@ pub mod exact_gm;
 pub mod graph_builder;
 
 pub use bezier_fitter::{BezierFitterParams, fit_contours, fit_contours_ex};
+pub use bezier_splat::{BezierSplatParams, refine_graph_bezier_splat};
 pub use boundary_tracer::{trace_boundaries, trace_boundaries_ex};
 pub use contour_smoother::{
     ContourSmootherParams, dot_gg, find_displacement_potential, is_probably_punctured_node,
     node_displacement_sq, smooth_contours, smooth_contours_aa,
 };
 pub use edge_fitter::{fit_graph_edges, fit_graph_edges_adaptive};
-pub use edge_smoother::{smooth_graph, smooth_graph_aa};
+pub use edge_smoother::{TaubinParams, smooth_graph, smooth_graph_aa};
 pub use exact_gm::ExactGmEngine;
 pub use graph_builder::{
     build_vector_graph, materialize_to_vector_image, split_graph_at_corners,

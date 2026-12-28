@@ -16,9 +16,9 @@ fn main() {
         Some("classify") => run_classify(&args[2..]),
         Some("run") => run_single_image(&args[2..]),
         Some("score") => run_score(&args[2..]),
-        Some("profile") => run_profile(),
+        Some("profile") => run_profile(&args[2..]),
         _ => println!(
-            "usage:\n  kurva-lab classify <input.(bgra|png|jpg|bmp)>\n  kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--engine v1|v2] [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--no-stack] [--stroke|--no-stroke] [--stroke-width <w>]\n  kurva-lab score [--baseline <path>] [--save-baseline <path>] [--engine v1|v2] [--extra <file>]\n  kurva-lab profile"
+            "usage:\n  kurva-lab classify <input.(bgra|png|jpg|bmp)>\n  kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--engine v1|v2] [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--no-stack] [--stroke|--no-stroke] [--stroke-width <w>]\n  kurva-lab score [--baseline <path>] [--save-baseline <path>] [--engine v1|v2] [--extra <file>]\n  kurva-lab profile [--engine v1|v2]"
         ),
     }
 }
@@ -656,7 +656,24 @@ fn synthetic_aa_bgra(w: usize, h: usize) -> Vec<u8> {
     bgra
 }
 
-fn run_profile() {
+fn run_profile(args: &[String]) {
+    let mut engine_mode = EngineMode::VectorGraphV2;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--engine" {
+            i += 1;
+            engine_mode = match args.get(i).map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("v1") | Some("v1.1") | Some("legacy") => EngineMode::LegacyV1_1,
+                Some("v2") | Some("graph") => EngineMode::VectorGraphV2,
+                _ => {
+                    eprintln!("--engine requires v1|v2");
+                    std::process::exit(1);
+                }
+            };
+        }
+        i += 1;
+    }
+
     let ref_inputs = Path::new(".refs/vector-machine-re/wine_test/inputs");
     type ProfileSpec<'a> = (&'a str, &'a str, bool, usize, bool, usize, bool, bool);
     let fixtures: [ProfileSpec<'_>; 6] = [
@@ -675,7 +692,10 @@ fn run_profile() {
         let Some((w, h, bgra)) = read_bgra_with_header(&p) else {
             continue;
         };
-        let mut eng = VectorEngine::default();
+        let mut eng = VectorEngine {
+            engine_mode,
+            ..Default::default()
+        };
         eng.load_bgra(&bgra, w, h);
         if flat {
             eng.settings.transparency_mode = 2;
@@ -685,12 +705,18 @@ fn run_profile() {
         println!("{name:16} ({w}x{h}): {}", tm.format_line());
     }
     let bgra512 = synthetic_aa_bgra(512, 512);
-    let mut eng = VectorEngine::default();
+    let mut eng = VectorEngine {
+        engine_mode,
+        ..Default::default()
+    };
     eng.load_bgra(&bgra512, 512, 512);
     let tm = eng.run_pipeline_with_preset_profiled(true, 3, true, 4, true);
     println!("synth_aa_512     (512x512): {}", tm.format_line());
     let bgra1024 = synthetic_aa_bgra(1024, 1024);
-    let mut eng = VectorEngine::default();
+    let mut eng = VectorEngine {
+        engine_mode,
+        ..Default::default()
+    };
     eng.load_bgra(&bgra1024, 1024, 1024);
     let tm = eng.run_pipeline_with_preset_profiled(true, 3, true, 4, true);
     println!("synth_aa_1024    (1024x1024): {}", tm.format_line());

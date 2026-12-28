@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use kurva_lab_core::{
     Array2, Color4, NEIGHBORS8_I, NEIGHBORS8_J, Palette, PixelSegment, PixelSegmentation,
 };
+use rayon::prelude::*;
 
 use crate::weights_finder::WeightsFinder;
 
@@ -100,12 +101,20 @@ struct SubSeg {
 
 impl SubSeg {
     fn clear_keep_flags(&mut self, keep_flags: bool) {
-        let saved = self.flags;
-        *self = Self {
-            palette_idx: -1,
-            flags: if keep_flags { saved } else { 0 },
-            ..Self::default()
-        };
+        self.num_pixels = 0;
+        self.sum_color = [0.0; 4];
+        self.palette_idx = -1;
+        self.boundary_pixels.clear();
+        self.interior_count = 0;
+        self.int_sum = [0.0; 4];
+        self.int_sum_sq = [0.0; 4];
+        if !keep_flags {
+            self.flags = 0;
+        }
+        self.mean_color_f = [0.0; 4];
+        for ch in &mut self.interior_ch {
+            ch.clear();
+        }
     }
 
     fn add_pixel_f(&mut self, p: [f32; 4]) {
@@ -160,12 +169,34 @@ struct ExactSubPixelState {
 
 impl ExactSubPixelState {
     #[inline]
-    fn id_of(&self, s: i32) -> i32 {
+    fn id_of(&self, mut s: i32) -> i32 {
         if s < 0 || s > self.max_id {
-            s
-        } else {
-            self.redir[s as usize]
+            return s;
         }
+        let mut p = self.redir[s as usize];
+        while p != s {
+            s = p;
+            p = self.redir[s as usize];
+        }
+        s
+    }
+
+    #[inline]
+    fn find_root_compress(&mut self, s: i32) -> i32 {
+        if s < 0 || s > self.max_id {
+            return s;
+        }
+        let mut r = s;
+        while self.redir[r as usize] != r {
+            r = self.redir[r as usize];
+        }
+        let mut cur = s;
+        while self.redir[cur as usize] != r {
+            let next = self.redir[cur as usize];
+            self.redir[cur as usize] = r;
+            cur = next;
+        }
+        r
     }
 
     #[inline]
@@ -178,14 +209,12 @@ impl ExactSubPixelState {
     }
 
     fn redirect(&mut self, target: i32, src: i32) {
-        if target == src {
+        let rt = self.find_root_compress(target);
+        let rs = self.find_root_compress(src);
+        if rt == rs {
             return;
         }
-        for r in &mut self.redir {
-            if *r == src {
-                *r = target;
-            }
-        }
+        self.redir[rs as usize] = rt;
         self.redir_dirty = true;
     }
 
@@ -193,8 +222,13 @@ impl ExactSubPixelState {
         if !self.redir_dirty {
             return;
         }
+        for i in 0..self.redir.len() {
+            let _ = self.find_root_compress(i as i32);
+        }
         for v in &mut self.map {
-            *v = self.redir[*v as usize];
+            if *v >= 0 && (*v as usize) < self.redir.len() {
+                *v = self.redir[*v as usize];
+            }
         }
         for (i, r) in self.redir.iter_mut().enumerate() {
             *r = i as i32;
@@ -460,44 +494,81 @@ impl ExactSubPixelState {
         replace_with: i32,
     ) -> f64 {
         let mut total = 0.0_f64;
-        let bnd: Vec<usize> = self.segs[s_id].boundary_pixels.iter().copied().collect();
-        for k in bnd {
-            if use_stored {
+        if use_stored {
+            for &k in &self.segs[s_id].boundary_pixels {
                 total += self.pixel_costs[k] as f64;
-            } else {
-                let c = self.compute_pixel_cost(
-                    img,
-                    pal,
-                    (k % self.w) as i32,
-                    (k / self.w) as i32,
-                    replace_with,
-                    s_id as i32,
-                    None,
-                );
-                if write_stored {
-                    self.pixel_costs[k] = c;
-                }
-                total += c as f64;
             }
+            return total;
         }
+        // Take the set temporarily to avoid cloning a Vec on every merge metric probe.
+        let bnd = std::mem::take(&mut self.segs[s_id].boundary_pixels);
+        for &k in &bnd {
+            let c = self.compute_pixel_cost(
+                img,
+                pal,
+                (k % self.w) as i32,
+                (k / self.w) as i32,
+                replace_with,
+                s_id as i32,
+                None,
+            );
+            if write_stored {
+                self.pixel_costs[k] = c;
+            }
+            total += c as f64;
+        }
+        self.segs[s_id].boundary_pixels = bnd;
         total
     }
 
     fn update_all_pixel_costs(&mut self, img: &Array2<Color4<u8>>, pal: &Palette) {
-        for i in 0..self.segs.len() {
-            let bnd: Vec<usize> = self.segs[i].boundary_pixels.iter().copied().collect();
-            for k in bnd {
-                if self.id_of(self.map[k]) == i as i32 {
-                    self.pixel_costs[k] = self.compute_pixel_cost(
-                        img,
-                        pal,
-                        (k % self.w) as i32,
-                        (k / self.w) as i32,
-                        -1,
-                        -1,
-                        None,
-                    );
+        let n_px = self.w * self.h;
+        if n_px >= 65_536 {
+            let updates: Vec<(usize, f32)> = {
+                let this: &Self = self;
+                this.segs
+                    .par_iter()
+                    .enumerate()
+                    .flat_map_iter(|(i, seg)| {
+                        seg.boundary_pixels.iter().copied().filter_map(move |k| {
+                            if this.id_of(this.map[k]) == i as i32 {
+                                let c = this.compute_pixel_cost(
+                                    img,
+                                    pal,
+                                    (k % this.w) as i32,
+                                    (k / this.w) as i32,
+                                    -1,
+                                    -1,
+                                    None,
+                                );
+                                Some((k, c))
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect()
+            };
+            for (k, c) in updates {
+                self.pixel_costs[k] = c;
+            }
+        } else {
+            for i in 0..self.segs.len() {
+                let bnd = std::mem::take(&mut self.segs[i].boundary_pixels);
+                for &k in &bnd {
+                    if self.id_of(self.map[k]) == i as i32 {
+                        self.pixel_costs[k] = self.compute_pixel_cost(
+                            img,
+                            pal,
+                            (k % self.w) as i32,
+                            (k / self.w) as i32,
+                            -1,
+                            -1,
+                            None,
+                        );
+                    }
                 }
+                self.segs[i].boundary_pixels = bnd;
             }
         }
     }
@@ -648,7 +719,7 @@ impl ExactSubPixelState {
         max_target_px: usize,
         max_src_px: usize,
     ) -> usize {
-        let mut tested: HashSet<u32> = HashSet::new();
+        let mut tested: HashSet<u64> = HashSet::new();
         let mut bnd: Vec<usize> = Vec::new();
         let mut merges = 0usize;
         let n_seg = self.segs.len();
@@ -668,7 +739,7 @@ impl ExactSubPixelState {
                     if nb == s {
                         continue;
                     }
-                    let key = (nb as u32) | ((s as u32) << 16);
+                    let key = (nb as u64) | ((s as u64) << 32);
                     if !tested.insert(key) {
                         continue;
                     }
@@ -1209,7 +1280,7 @@ impl ExactSubPixelState {
                 if !found {
                     break;
                 }
-                let k = todo.remove(best_i);
+                let k = todo.swap_remove(best_i);
                 self.map[k] = best_seg;
             }
         }
@@ -1356,4 +1427,46 @@ pub fn run_subpixel_segmentation(
         st.split_and_merge_flagged(img, pal);
     }
     st.flatten_to(pseg, pal);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn union_find_redirect_chains_correctly() {
+        let mut st = ExactSubPixelState {
+            w: 4,
+            h: 1,
+            max_id: 3,
+            map: vec![0, 1, 2, 3],
+            redir: vec![0, 1, 2, 3],
+            redir_dirty: false,
+            segs: vec![SubSeg::default(); 4],
+            pixel_costs: Vec::new(),
+            use_pal_indices: false,
+            use_24: false,
+            self_weight_eps: 0.1,
+            self_weight_pen_low: 0.01,
+            self_weight_pen_high: 1.0,
+            lambda_f: 0.1,
+            beach_lambda_f: 1e-5,
+            use_connected_24_iter: false,
+            max_iter: 20,
+        };
+
+        st.redirect(1, 2); // 2 -> 1
+        st.redirect(0, 1); // 1 -> 0 (so 2 -> 1 -> 0)
+        st.redirect(2, 3); // 3 -> root(2) = 0
+
+        assert_eq!(st.id_of(0), 0);
+        assert_eq!(st.id_of(1), 0);
+        assert_eq!(st.id_of(2), 0);
+        assert_eq!(st.id_of(3), 0);
+
+        st.flush_redirects();
+        assert_eq!(st.map, vec![0, 0, 0, 0]);
+        assert_eq!(st.redir, vec![0, 1, 2, 3]);
+        assert!(!st.redir_dirty);
+    }
 }
