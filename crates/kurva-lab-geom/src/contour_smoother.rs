@@ -325,6 +325,7 @@ fn smooth_inner(
     let mut state = vec![0.0_f64; n_nodes * 2];
     let mut grad = vec![0.0_f64; n_nodes * 2];
     let mut dir = vec![0.0_f64; n_nodes * 2];
+    let mut backup = vec![0.0_f64; n_nodes * 2];
     for (i, nd) in vi.nodes.iter_mut().enumerate() {
         if reset_pos {
             nd.pos = nd.init_pos;
@@ -346,6 +347,7 @@ fn smooth_inner(
             &mut state,
             &mut grad,
             &mut dir,
+            &mut backup,
             gm_ctx.as_deref_mut(),
         );
         if params.do_puncture_corners[phase] != 0 {
@@ -414,6 +416,7 @@ fn find_quad_prior_grad(
     ([tax / s0, tay / s0], [tax / s1, tay / s1])
 }
 
+#[inline]
 fn find_ang_prior_pot(
     vi: &VectorImage,
     r: usize,
@@ -423,11 +426,14 @@ fn find_ang_prior_pot(
     len_w: f64,
 ) -> f64 {
     let reg = &vi.regions[r];
-    let p0 = vi.nodes[reg.node_indices[k_prev]].pos;
-    let p1 = vi.nodes[reg.node_indices[k_curr]].pos;
-    let p2 = vi.nodes[reg.node_indices[k_next]].pos;
-    let s0 = reg.contour_elements[k_curr].step_length.max(1) as f64;
-    let s1 = reg.contour_elements[k_next].step_length.max(1) as f64;
+    let nodes = &vi.nodes;
+    let indices = &reg.node_indices;
+    let p0 = nodes[indices[k_prev]].pos;
+    let p1 = nodes[indices[k_curr]].pos;
+    let p2 = nodes[indices[k_next]].pos;
+    let elems = &reg.contour_elements;
+    let inv_s0 = 1.0 / elems[k_curr].step_length.max(1) as f64;
+    let inv_s1 = 1.0 / elems[k_next].step_length.max(1) as f64;
     let ux = p1.x - p0.x;
     let uy = p1.y - p0.y;
     let vx = p2.x - p1.x;
@@ -437,12 +443,15 @@ fn find_ang_prior_pot(
     if l0 < 1e-12 || l1 < 1e-12 {
         return 0.0;
     }
-    let c = (vy / l1) * (uy / l0) + (vx / l1) * (ux / l0);
+    let inv_l0 = 1.0 / l0;
+    let inv_l1 = 1.0 / l1;
+    let c = (vy * inv_l1) * (uy * inv_l0) + (vx * inv_l1) * (ux * inv_l0);
     let d = ((2.0 - (c + c)) + 0.001).max(0.0).sqrt();
-    let rho = l1 / s1 - l0 / s0;
+    let rho = l1 * inv_s1 - l0 * inv_s0;
     d + rho * rho * len_w
 }
 
+#[inline]
 fn find_ang_prior_grad(
     vi: &VectorImage,
     r: usize,
@@ -452,11 +461,14 @@ fn find_ang_prior_grad(
     len_w: f64,
 ) -> ([f64; 2], [f64; 2]) {
     let reg = &vi.regions[r];
-    let p0 = vi.nodes[reg.node_indices[k_prev]].pos;
-    let p1 = vi.nodes[reg.node_indices[k_curr]].pos;
-    let p2 = vi.nodes[reg.node_indices[k_next]].pos;
-    let s0 = reg.contour_elements[k_curr].step_length.max(1) as f64;
-    let s1 = reg.contour_elements[k_next].step_length.max(1) as f64;
+    let nodes = &vi.nodes;
+    let indices = &reg.node_indices;
+    let p0 = nodes[indices[k_prev]].pos;
+    let p1 = nodes[indices[k_curr]].pos;
+    let p2 = nodes[indices[k_next]].pos;
+    let elems = &reg.contour_elements;
+    let inv_s0 = 1.0 / elems[k_curr].step_length.max(1) as f64;
+    let inv_s1 = 1.0 / elems[k_next].step_length.max(1) as f64;
     let ux = p1.x - p0.x;
     let uy = p1.y - p0.y;
     let vx = p2.x - p1.x;
@@ -466,24 +478,28 @@ fn find_ang_prior_grad(
     if l0 < 1e-12 || l1 < 1e-12 {
         return ([0.0, 0.0], [0.0, 0.0]);
     }
-    let uhx = ux / l0;
-    let uhy = uy / l0;
-    let vhx = vx / l1;
-    let vhy = vy / l1;
-    let c = uhy * vhy + uhx * vhx;
-    let d = ((2.0 - (c + c)) + 0.001).max(1e-12).sqrt();
-    let neg_c = -c;
     let inv_l0 = 1.0 / l0;
-    let n_inv_l1 = -1.0 / l1;
-    let gpx = ((uhx * neg_c + vhx) * inv_l0) / d;
-    let gpy = ((uhy * neg_c + vhy) * inv_l0) / d;
-    let gnx = ((neg_c * vhx + uhx) * n_inv_l1) / d;
-    let gny = ((neg_c * vhy + uhy) * n_inv_l1) / d;
-    let rho = l1 / s1 - l0 / s0;
+    let inv_l1 = 1.0 / l1;
+    let uhx = ux * inv_l0;
+    let uhy = uy * inv_l0;
+    let vhx = vx * inv_l1;
+    let vhy = vy * inv_l1;
+    let c = uhy * vhy + uhx * vhx;
+    let inv_d = 1.0 / ((2.0 - (c + c)) + 0.001).max(1e-12).sqrt();
+    let neg_c = -c;
+    let inv_l0_d = inv_l0 * inv_d;
+    let n_inv_l1_d = -inv_l1 * inv_d;
+    let gpx = (uhx * neg_c + vhx) * inv_l0_d;
+    let gpy = (uhy * neg_c + vhy) * inv_l0_d;
+    let gnx = (neg_c * vhx + uhx) * n_inv_l1_d;
+    let gny = (neg_c * vhy + uhy) * n_inv_l1_d;
+    let rho = l1 * inv_s1 - l0 * inv_s0;
     let t = (rho + rho) * len_w;
+    let t0 = t * inv_s0;
+    let t1 = t * inv_s1;
     (
-        [(uhx * t) / s0 + gpx, (uhy * t) / s0 + gpy],
-        [(vhx * t) / s1 + gnx, (vhy * t) / s1 + gny],
+        [uhx * t0 + gpx, uhy * t0 + gpy],
+        [vhx * t1 + gnx, vhy * t1 + gny],
     )
 }
 
@@ -509,9 +525,10 @@ fn find_potential(
             continue;
         }
         let px_count = seg_px.get(r).copied().unwrap_or(n);
+        let prior_is_quad = params.prior_types[phase] == 0;
         for k in 0..n {
-            let k_prev = (k + n - 1) % n;
-            let k_next = (k + 1) % n;
+            let k_prev = if k == 0 { n - 1 } else { k - 1 };
+            let k_next = if k + 1 == n { 0 } else { k + 1 };
             let ni = vi.regions[r].node_indices[k];
             if (vi.nodes[ni].flags & 0x10) != 0 {
                 tot += find_quad_prior_pot(vi, r, k_prev, k) * aip_over_wp;
@@ -519,7 +536,7 @@ fn find_potential(
             if px_count < 8 {
                 tot += find_quad_prior_pot(vi, r, k_prev, k);
             } else if (vi.regions[r].contour_elements[k].flags & 1) == 0 {
-                if params.prior_types[phase] == 0 {
+                if prior_is_quad {
                     tot += find_quad_prior_pot(vi, r, k_prev, k);
                 } else {
                     tot += find_ang_prior_pot(vi, r, k_prev, k, k_next, len_w);
@@ -583,6 +600,7 @@ fn find_gradient(
     } else {
         0.0
     };
+    let prior_is_quad = params.prior_types[phase] == 0;
 
     for r in 0..vi.regions.len() {
         let n = vi.regions[r].node_indices.len();
@@ -591,8 +609,8 @@ fn find_gradient(
         }
         let px_count = seg_px.get(r).copied().unwrap_or(n);
         for k in 0..n {
-            let k_prev = (k + n - 1) % n;
-            let k_next = (k + 1) % n;
+            let k_prev = if k == 0 { n - 1 } else { k - 1 };
+            let k_next = if k + 1 == n { 0 } else { k + 1 };
             let i_prev = vi.regions[r].node_indices[k_prev];
             let i_curr = vi.regions[r].node_indices[k];
             let i_next = vi.regions[r].node_indices[k_next];
@@ -609,7 +627,7 @@ fn find_gradient(
                 let (gp, gn) = find_quad_prior_grad(vi, r, k_prev, k);
                 add_triplet(grad, i_prev, i_curr, i_next, gp, gn);
             } else if (vi.regions[r].contour_elements[k].flags & 1) == 0 {
-                let (gp, gn) = if params.prior_types[phase] == 0 {
+                let (gp, gn) = if prior_is_quad {
                     find_quad_prior_grad(vi, r, k_prev, k)
                 } else {
                     find_ang_prior_grad(vi, r, k_prev, k, k_next, len_w)
@@ -713,6 +731,7 @@ fn run_cg_phase(
     state: &mut [f64],
     grad: &mut [f64],
     dir: &mut [f64],
+    backup: &mut [f64],
     mut gm_ctx: Option<&mut GmContext<'_>>,
 ) {
     let opt = &params.phases[phase];
@@ -722,7 +741,6 @@ fn run_cg_phase(
     }
     let mut eps = opt.cg_max_eps;
     let mut knock_out = 0i32;
-    let mut backup = vec![0.0_f64; n];
 
     let mut cur_pot = find_potential(vi, seg_px, params, phase, gm_ctx.as_deref_mut());
     find_gradient(vi, seg_px, params, phase, grad, gm_ctx.as_deref_mut());
@@ -747,7 +765,7 @@ fn run_cg_phase(
                     opt,
                     state,
                     dir,
-                    &mut backup,
+                    backup,
                     cur_pot,
                     &mut eps,
                     iter,
@@ -766,7 +784,7 @@ fn run_cg_phase(
                     opt,
                     state,
                     dir,
-                    &mut backup,
+                    backup,
                     cur_pot,
                     &mut eps,
                     gm_ctx.as_deref_mut(),

@@ -38,3 +38,4 @@ opt-level = 2      # Keep dependencies fast while local crates compile quickly
 
 [profile.release]
 lto = "thin"
+codegen-units = 1

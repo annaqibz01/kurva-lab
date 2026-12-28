@@ -740,7 +740,8 @@ fn synthetic_aa_bgra(w: usize, h: usize) -> Vec<u8> {
 
 fn run_profile() {
     let ref_inputs = Path::new(".refs/vector-machine-re/wine_test/inputs");
-    let fixtures: [(&str, &str, bool, usize, bool, usize, bool, bool); 6] = [
+    type ProfileSpec<'a> = (&'a str, &'a str, bool, usize, bool, usize, bool, bool);
+    let fixtures: [ProfileSpec<'_>; 6] = [
         ("logo_sharp", "logo_sharp.bgra", true, 4, false, 2, false, false),
         ("transparent", "transparent.bgra", false, 0, false, 2, false, false),
         ("transparent_flat", "transparent.bgra", false, 0, false, 2, false, true),
