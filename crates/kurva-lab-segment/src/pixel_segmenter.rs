@@ -1,6 +1,38 @@
-//! Pixel-level connected-component segmentation and merging matching `segmenters.cpp`.
+//! Pixel-level connected-component segmentation and exact Ward merging (`segmenters.cpp`).
 
-use kurva_lab_core::{Array2, Color4, Palette, PixelSegment, PixelSegmentation};
+use kurva_lab_core::{
+    Array2, Color4, NEIGHBORS4_I, NEIGHBORS4_J, Palette, PixelSegment, PixelSegmentation,
+};
+
+/// Configuration parameters for `PixelSegmenter` loaded from `EP_*.txt`.
+#[derive(Debug, Clone)]
+pub struct PixelSegmenterParams {
+    pub max_iterations: usize,
+    pub lambda_initial: f64,
+    pub lambda_final: f64,
+    pub min_num_pixels: usize,
+    pub num_iter_btwn_renum: usize,
+    pub rise_fraction: f64,
+    pub size_penalty_weight: f64,
+    pub size_penalty_power: f64,
+    pub use_over_seg_diag_extr: bool,
+}
+
+impl Default for PixelSegmenterParams {
+    fn default() -> Self {
+        Self {
+            max_iterations: 10,
+            lambda_initial: 0.001,
+            lambda_final: 0.05,
+            min_num_pixels: 4,
+            num_iter_btwn_renum: 10,
+            rise_fraction: 0.5,
+            size_penalty_weight: 0.0,
+            size_penalty_power: 1.0,
+            use_over_seg_diag_extr: true,
+        }
+    }
+}
 
 /// Initializes `PixelSegmentation` from the closest palette index for each pixel.
 pub fn init_pixel_segmentation(img: &Array2<Color4<u8>>, pal: &Palette) -> PixelSegmentation {
@@ -22,99 +54,338 @@ pub fn init_pixel_segmentation(img: &Array2<Color4<u8>>, pal: &Palette) -> Pixel
     seg
 }
 
-/// Relabels 4-connected regions sequentially and updates segment statistics.
-pub fn relabel_connected_components(seg: &mut PixelSegmentation, img: &Array2<Color4<u8>>) {
-    let w = seg.seg_map.width();
-    let h = seg.seg_map.height();
-    let n = w * h;
-    let map = seg.seg_map.map.data_mut();
-    let mut stack = Vec::with_capacity(1024);
-    let mut new_id = 0i32;
+/// Exact `PixelSegmenter::overSegmentation` state matching `segmenters.cpp:89-253`.
+struct ExactSegState {
+    w: usize,
+    h: usize,
+    max_id: i32,
+    map: Vec<i32>,
+    redir: Vec<i32>,
+    cnt: Vec<usize>,
+    sum: Vec<[f32; 4]>,
+    redir_dirty: bool,
+}
 
-    for k in 0..n {
-        let old_id = map[k];
-        if old_id >= 0 {
-            let marker = !new_id;
-            stack.clear();
-            stack.push(k);
-            map[k] = marker;
-            while let Some(cur) = stack.pop() {
-                let cx = cur % w;
-                let cy = cur / w;
-                if cx + 1 < w && map[cur + 1] == old_id {
-                    map[cur + 1] = marker;
-                    stack.push(cur + 1);
-                }
-                if cx > 0 && map[cur - 1] == old_id {
-                    map[cur - 1] = marker;
-                    stack.push(cur - 1);
-                }
-                if cy + 1 < h && map[cur + w] == old_id {
-                    map[cur + w] = marker;
-                    stack.push(cur + w);
-                }
-                if cy > 0 && map[cur - w] == old_id {
-                    map[cur - w] = marker;
-                    stack.push(cur - w);
-                }
-            }
-            new_id += 1;
+impl ExactSegState {
+    fn from_segmentation(pseg: &PixelSegmentation) -> Self {
+        let w = pseg.seg_map.width();
+        let h = pseg.seg_map.height();
+        let map = pseg.seg_map.map.data().to_vec();
+        let max_id = map.iter().copied().max().unwrap_or(-1);
+        let sz = (max_id + 1).max(0) as usize;
+        Self {
+            w,
+            h,
+            max_id,
+            map,
+            redir: (0..sz as i32).collect(),
+            cnt: vec![0; sz],
+            sum: vec![[0.0; 4]; sz],
+            redir_dirty: false,
         }
     }
-    for v in map.iter_mut() {
-        *v = !*v;
-    }
-    let n_seg = new_id.max(0) as usize;
-    seg.seg_map.num_ids = n_seg;
-    seg.segments = (0..n_seg)
-        .map(|id| PixelSegment {
-            id,
-            palette_idx: -1,
-            active: false,
-            x_min: w,
-            y_min: h,
-            ..PixelSegment::default()
-        })
-        .collect();
 
-    let mut sum_f = vec![[0.0_f32; 4]; n_seg];
-    for y in 0..h {
-        for x in 0..w {
-            let k = x + y * w;
-            let id = map[k];
-            if id < 0 || id as usize >= n_seg {
+    #[inline]
+    fn id_of(&self, k: usize) -> i32 {
+        let mut id = self.map[k];
+        if self.redir_dirty {
+            while id >= 0 && self.redir[id as usize] != id {
+                id = self.redir[id as usize];
+            }
+        }
+        id
+    }
+
+    fn flush_redirects(&mut self) {
+        if !self.redir_dirty {
+            return;
+        }
+        for v in &mut self.map {
+            let mut id = *v;
+            while id >= 0 && self.redir[id as usize] != id {
+                id = self.redir[id as usize];
+            }
+            *v = id;
+        }
+        self.redir_dirty = false;
+    }
+
+    fn update_statistics(&mut self, img: &Array2<Color4<u8>>) {
+        self.flush_redirects();
+        let w = self.w;
+        let h = self.h;
+        let n = w * h;
+        let mut stack = Vec::with_capacity(1024);
+        let mut new_id = 0i32;
+        for k in 0..n {
+            let old_id = self.map[k];
+            if old_id >= 0 {
+                let marker = !new_id;
+                stack.clear();
+                stack.push(k);
+                self.map[k] = marker;
+                while let Some(cur) = stack.pop() {
+                    let cx = cur % w;
+                    let cy = cur / w;
+                    if cx + 1 < w && self.map[cur + 1] == old_id {
+                        self.map[cur + 1] = marker;
+                        stack.push(cur + 1);
+                    }
+                    if cx > 0 && self.map[cur - 1] == old_id {
+                        self.map[cur - 1] = marker;
+                        stack.push(cur - 1);
+                    }
+                    if cy + 1 < h && self.map[cur + w] == old_id {
+                        self.map[cur + w] = marker;
+                        stack.push(cur + w);
+                    }
+                    if cy > 0 && self.map[cur - w] == old_id {
+                        self.map[cur - w] = marker;
+                        stack.push(cur - w);
+                    }
+                }
+                new_id += 1;
+            }
+        }
+        for v in &mut self.map {
+            *v = !*v;
+        }
+        self.max_id = new_id - 1;
+        let sz = new_id.max(0) as usize;
+        self.redir = (0..sz as i32).collect();
+        self.redir_dirty = false;
+        self.cnt = vec![0; sz];
+        self.sum = vec![[0.0; 4]; sz];
+        for (k, &id) in self.map.iter().enumerate() {
+            if id < 0 || id as usize >= sz {
                 continue;
             }
             let sid = id as usize;
-            let s = &mut seg.segments[sid];
-            s.num_pixels += 1;
-            s.active = true;
-            s.pixels.push(k);
-            s.x_min = s.x_min.min(x);
-            s.x_max = s.x_max.max(x);
-            s.y_min = s.y_min.min(y);
-            s.y_max = s.y_max.max(y);
+            self.cnt[sid] += 1;
             let px = img.data()[k];
             for c in 0..4 {
-                sum_f[sid][c] += px.d[c] as f32 * 0.003_921_569_f32;
+                self.sum[sid][c] += px.d[c] as f32 * 0.003_921_569_f32;
             }
         }
     }
 
-    for (sid, s) in seg.segments.iter_mut().enumerate() {
-        if s.num_pixels == 0 {
-            continue;
-        }
-        let inv = 1.0_f32 / s.num_pixels as f32;
+    fn merge_segments(&mut self, s1: usize, s2: usize) {
+        self.redir_dirty = true;
+        self.redir[s2] = s1 as i32;
+        self.cnt[s1] += self.cnt[s2];
         for c in 0..4 {
-            s.sum_color[c] = sum_f[sid][c] as f64;
-            s.mean_color.d[c] = sum_f[sid][c] * inv;
+            self.sum[s1][c] += self.sum[s2][c];
         }
-        if !seg.palette.is_empty() {
-            let (pidx, _) = seg.palette.find_closest_color_index(s.mean_color);
-            s.palette_idx = pidx as i32;
+        self.cnt[s2] = 0;
+        self.sum[s2] = [0.0; 4];
+    }
+
+    fn swap_pixel(&mut self, img: &Array2<Color4<u8>>, k: usize, from: usize, to: usize) {
+        self.map[k] = to as i32;
+        let px = img.data()[k];
+        self.cnt[to] += 1;
+        self.cnt[from] = self.cnt[from].saturating_sub(1);
+        for c in 0..4 {
+            let pf = px.d[c] as f32 * 0.003_921_569_f32;
+            self.sum[to][c] += pf;
+            self.sum[from][c] -= pf;
         }
     }
+
+    fn write_back(&mut self, pseg: &mut PixelSegmentation) {
+        self.flush_redirects();
+        pseg.seg_map.set_size(self.w, self.h);
+        pseg.seg_map.map.data_mut().copy_from_slice(&self.map);
+        let n_seg = (self.max_id + 1).max(0) as usize;
+        pseg.seg_map.num_ids = n_seg;
+        pseg.segments = (0..n_seg)
+            .map(|id| {
+                let mut s = PixelSegment {
+                    id,
+                    num_pixels: self.cnt[id],
+                    active: self.cnt[id] > 0,
+                    palette_idx: -1,
+                    x_min: self.w,
+                    y_min: self.h,
+                    ..PixelSegment::default()
+                };
+                for c in 0..4 {
+                    s.sum_color[c] = self.sum[id][c] as f64;
+                    s.mean_color.d[c] = if self.cnt[id] > 0 {
+                        self.sum[id][c] / self.cnt[id] as f32
+                    } else {
+                        0.0
+                    };
+                }
+                if !pseg.palette.is_empty() && s.active {
+                    let (pidx, _) = pseg.palette.find_closest_color_index(s.mean_color);
+                    s.palette_idx = pidx as i32;
+                }
+                s
+            })
+            .collect();
+
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let k = x + y * self.w;
+                let id = self.map[k];
+                if id < 0 || id as usize >= n_seg {
+                    continue;
+                }
+                let s = &mut pseg.segments[id as usize];
+                s.pixels.push(k);
+                s.x_min = s.x_min.min(x);
+                s.x_max = s.x_max.max(x);
+                s.y_min = s.y_min.min(y);
+                s.y_max = s.y_max.max(y);
+            }
+        }
+    }
+}
+
+/// Runs the exact `PixelSegmenter::overSegmentation` merge loop (`segmenters.cpp:441-574`).
+pub fn run_over_segmentation(
+    pseg: &mut PixelSegmentation,
+    img: &Array2<Color4<u8>>,
+    params: &PixelSegmenterParams,
+    is_aa: bool,
+) {
+    if img.is_empty() || params.max_iterations == 0 {
+        return;
+    }
+    let mut st = ExactSegState::from_segmentation(pseg);
+    st.update_statistics(img);
+
+    let lam_init = params.lambda_initial as f32;
+    let lam_fin = params.lambda_final as f32;
+    let mut cur_lam = lam_init;
+    let lam_mult = if lam_init > 0.0 && lam_fin > lam_init {
+        ((lam_fin / lam_init) as f64).ln()
+            / (params.max_iterations as f64 * params.rise_fraction.max(1e-6))
+    } else {
+        0.0
+    }
+    .exp() as f32;
+    let spw = params.size_penalty_weight as f32;
+    let spp = params.size_penalty_power as f32;
+    let step_mod = params.num_iter_btwn_renum.max(1);
+    let use_diag = params.use_over_seg_diag_extr && !is_aa;
+    let loop_min = if use_diag { 0 } else { params.min_num_pixels };
+    let w = st.w;
+    let h = st.h;
+
+    for iter in 0..params.max_iterations {
+        let mut k = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                let mut s1 = st.id_of(k) as usize;
+                for d in 0..2 {
+                    let nx = x as i32 + NEIGHBORS4_I[d];
+                    let ny = y as i32 + NEIGHBORS4_J[d];
+                    if nx < w as i32 && ny < h as i32 {
+                        let k2 = nx as usize + ny as usize * w;
+                        let s2 = st.id_of(k2) as usize;
+                        if s2 != s1
+                            && consider_pair(
+                                &mut st, img, k, k2, s1, s2, cur_lam, lam_fin, loop_min, spw, spp,
+                            )
+                        {
+                            s1 = st.id_of(k) as usize;
+                        }
+                    }
+                }
+                k += 1;
+            }
+        }
+        if (iter + 1) % step_mod == 0 {
+            st.update_statistics(img);
+        }
+        let nxt = cur_lam * lam_mult;
+        cur_lam = if nxt <= lam_fin { nxt } else { lam_fin };
+    }
+
+    st.update_statistics(img);
+    if params.min_num_pixels > 0 {
+        let min_px = params.min_num_pixels;
+        let mut k = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                let mut s1 = st.id_of(k) as usize;
+                for d in 0..2 {
+                    let nx = x as i32 + NEIGHBORS4_I[d];
+                    let ny = y as i32 + NEIGHBORS4_J[d];
+                    if nx < w as i32 && ny < h as i32 {
+                        let k2 = nx as usize + ny as usize * w;
+                        let s2 = st.id_of(k2) as usize;
+                        if s2 != s1 && (st.cnt[s1] < min_px || st.cnt[s2] < min_px) {
+                            st.merge_segments(s1, s2);
+                            s1 = st.id_of(k) as usize;
+                        }
+                    }
+                }
+                k += 1;
+            }
+        }
+        st.update_statistics(img);
+    }
+    st.write_back(pseg);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn consider_pair(
+    st: &mut ExactSegState,
+    img: &Array2<Color4<u8>>,
+    k1: usize,
+    k2: usize,
+    s1: usize,
+    s2: usize,
+    cur_lam: f32,
+    lam_fin: f32,
+    min_px: usize,
+    spw: f32,
+    spp: f32,
+) -> bool {
+    let m = compute_merge_metric(st.cnt[s1], st.sum[s1], st.cnt[s2], st.sum[s2], spw, spp);
+    if m < cur_lam || (cur_lam == lam_fin && (st.cnt[s1] < min_px || st.cnt[s2] < min_px)) {
+        st.merge_segments(s1, s2);
+        return true;
+    }
+    let inv2 = 255.0_f32 / st.cnt[s2] as f32;
+    let inv1 = 255.0_f32 / st.cnt[s1] as f32;
+    let p1 = img.data()[k1];
+    let mut d12 = 0.0_f32;
+    let mut d11 = 0.0_f32;
+    for c in 0..4 {
+        let a = p1.d[c] as f32 - st.sum[s2][c] * inv2;
+        let b = p1.d[c] as f32 - inv1 * st.sum[s1][c];
+        d12 += a * a;
+        d11 += b * b;
+    }
+    if d12 < d11 {
+        st.swap_pixel(img, k1, s1, s2);
+        return true;
+    }
+    let p2 = img.data()[k2];
+    let mut d21 = 0.0_f32;
+    let mut d22 = 0.0_f32;
+    for c in 0..4 {
+        let a = p2.d[c] as f32 - inv1 * st.sum[s1][c];
+        let b = p2.d[c] as f32 - st.sum[s2][c] * inv2;
+        d21 += a * a;
+        d22 += b * b;
+    }
+    if d21 < d22 {
+        st.swap_pixel(img, k2, s2, s1);
+        return true;
+    }
+    false
+}
+
+/// Relabels 4-connected regions sequentially and updates segment statistics.
+pub fn relabel_connected_components(seg: &mut PixelSegmentation, img: &Array2<Color4<u8>>) {
+    let mut st = ExactSegState::from_segmentation(seg);
+    st.update_statistics(img);
+    st.write_back(seg);
 }
 
 /// Exact float32 merge metric matching `ExactSegState::computeMergeMetric`.
