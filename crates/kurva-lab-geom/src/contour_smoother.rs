@@ -1,11 +1,17 @@
-//! Contour smoothing (Fletcher-Reeves CG + corner puncturing) matching `contour_smoother.cpp`.
+//! Contour smoothing (Fletcher-Reeves CG + AA GenerativeModel + corner puncturing).
 //!
-//! Preserves:
+//! Matches `contour_smoother.cpp` from `vector-machine-re`:
 //! - `mt == 0` potential order: `my * my + mx * mx`.
+//! - `mt == 1` uses `ExactGmEngine` (breadcrumb rasterizer, exact `f32` accumulation).
 //! - `dot_gg`: straight sequential summation (no compensated summation).
 //! - Exact 21-feature corner-puncturing decision tree (`0x36c985a90`).
 
-use kurva_lab_core::{OptimizerSettings, PresetParams, VectorImage};
+use kurva_lab_core::{
+    Array2, Color4, OptimizerSettings, Palette, PixelMap, PresetParams, VectorImage, my_prng_vm,
+};
+use kurva_lab_segment::WeightsFinder;
+
+use crate::exact_gm::ExactGmEngine;
 
 /// Exact sequential dot product `sum(g[i] * g[i])` matching `Optimizer::dotGG()`.
 #[inline]
@@ -43,13 +49,7 @@ pub fn is_probably_punctured_node(f: &[f64; 21]) -> bool {
         if f[16] >= 0.097_537 {
             return false;
         }
-        if f[6] >= 1.424_96 {
-            return true;
-        }
-        if f[2] < 0.122_841 {
-            return true;
-        }
-        if f[0] < 0.445_642 {
+        if f[6] >= 1.424_96 || f[2] < 0.122_841 || f[0] < 0.445_642 {
             return true;
         }
         f[8] < 0.004_640_5
@@ -73,6 +73,7 @@ pub struct ContourSmootherParams {
     pub do_puncture_corners: [i32; 3],
     pub is_enabled: [i32; 3],
     pub air_pressure_weight: f64,
+    pub perturbation_range: f64,
     pub anti_inv_pot_prior_scale: f64,
     pub phases: [OptimizerSettings; 3],
 }
@@ -87,6 +88,7 @@ impl Default for ContourSmootherParams {
             do_puncture_corners: [0, 1, 0],
             is_enabled: [1, 1, 1],
             air_pressure_weight: 0.0,
+            perturbation_range: 0.0,
             anti_inv_pot_prior_scale: 0.0,
             phases: [
                 OptimizerSettings::default(),
@@ -164,27 +166,169 @@ impl ContourSmootherParams {
             do_puncture_corners: [pc[0] as i32, pc[1] as i32, pc[2] as i32],
             is_enabled: [en[0] as i32, en[1] as i32, en[2] as i32],
             air_pressure_weight: p.get_f64("ContourSmoother::air_pressure_weight", 0.0),
+            perturbation_range: p.get_f64("ContourSmoother::perturbation_range", 0.0),
             anti_inv_pot_prior_scale: p.get_f64("ContourSmoother::anti_inv_pot_prior_scale", 0.0),
             phases,
         }
     }
 }
 
-/// Runs the 3-phase Fletcher-Reeves CG contour smoother on `vi`.
+struct GmContext<'a> {
+    gm: &'a mut ExactGmEngine,
+    src: &'a Array2<Color4<u8>>,
+    seg_map: &'a PixelMap,
+}
+
+/// Non-AA contour smoother (no `ExactGmEngine` needed).
 pub fn smooth_contours(
     vi: &mut VectorImage,
     seg_pixel_counts: &[usize],
     params: &ContourSmootherParams,
 ) {
+    smooth_inner(vi, seg_pixel_counts, params, None);
+}
+
+/// Full AA-capable contour smoother using `WeightsFinder` node init and `ExactGmEngine`.
+pub fn smooth_contours_aa(
+    vi: &mut VectorImage,
+    seg_pixel_counts: &[usize],
+    params: &ContourSmootherParams,
+    src: &Array2<Color4<u8>>,
+    seg_map: &PixelMap,
+    pal: &Palette,
+) {
+    initialize_node_positions_aa(vi, src, seg_map, pal, params.perturbation_range);
+    let mut gm = ExactGmEngine::new();
+    let mut ctx = GmContext {
+        gm: &mut gm,
+        src,
+        seg_map,
+    };
+    smooth_inner(vi, seg_pixel_counts, params, Some(&mut ctx));
+}
+
+fn initialize_node_positions_aa(
+    vi: &mut VectorImage,
+    src: &Array2<Color4<u8>>,
+    seg_map: &PixelMap,
+    pal: &Palette,
+    perturbation_range: f64,
+) {
+    let w = vi.width as i32;
+    let h = vi.height as i32;
+    const NB8_X: [i32; 8] = [-1, 0, 1, -1, 1, -1, 0, 1];
+    const NB8_Y: [i32; 8] = [-1, -1, -1, 0, 0, 1, 1, 1];
+    const INV_255_CS: f32 = 0.003_921_569_f32;
+    const C: f64 = 0.707_106_781_186_547_6;
+
+    let mut wf = WeightsFinder::default();
+    for i in 0..vi.nodes.len() {
+        let init_pos = vi.nodes[i].init_pos;
+        vi.nodes[i].pos = init_pos;
+        let ix = init_pos.x.round() as i32;
+        let iy = init_pos.y.round() as i32;
+        if ix <= 0 || ix >= w || iy <= 0 || iy >= h {
+            continue;
+        }
+        if seg_map.width() == vi.width
+            && seg_map.height() == vi.height
+            && src.width() == vi.width
+            && src.height() == vi.height
+            && !pal.is_empty()
+            && !vi.regions.is_empty()
+        {
+            let mut p4 = [-1i32; 4];
+            for dy in 0..2_i32 {
+                for dx in 0..2_i32 {
+                    let px = ix - 1 + dx;
+                    let py = iy - 1 + dy;
+                    if px >= 0 && px < w && py >= 0 && py < h {
+                        let rid = *seg_map.map.get(px as usize, py as usize);
+                        if rid >= 0 && (rid as usize) < vi.regions.len() {
+                            p4[(dy * 2 + dx) as usize] = vi.regions[rid as usize].palette_idx;
+                        }
+                    }
+                }
+            }
+            let mut wt = [[0.0_f64; 2]; 2];
+            for oy in 0..2_i32 {
+                for ox in 0..2_i32 {
+                    let px = ix - 1 + ox;
+                    let py = iy - 1 + oy;
+                    if px < 0 || px >= w || py < 0 || py >= h {
+                        continue;
+                    }
+                    wf.reset();
+                    let add_nb = |wf: &mut WeightsFinder, nx: i32, ny: i32| {
+                        if nx < 0 || nx >= w || ny < 0 || ny >= h {
+                            return;
+                        }
+                        let rid = *seg_map.map.get(nx as usize, ny as usize);
+                        if rid < 0 || (rid as usize) >= vi.regions.len() {
+                            return;
+                        }
+                        let pid = vi.regions[rid as usize].palette_idx;
+                        if pid < 0 || (pid as usize) >= pal.len() {
+                            return;
+                        }
+                        wf.add_segment(pid, pal.colors[pid as usize]);
+                    };
+                    add_nb(&mut wf, px, py);
+                    for n in 0..8 {
+                        add_nb(&mut wf, px + NB8_X[n], py + NB8_Y[n]);
+                    }
+                    let uc = *src.get(px as usize, py as usize);
+                    let target = Color4::new(
+                        uc.d[0] as f32 * INV_255_CS,
+                        uc.d[1] as f32 * INV_255_CS,
+                        uc.d[2] as f32 * INV_255_CS,
+                        uc.d[3] as f32 * INV_255_CS,
+                    );
+                    wf.solve(target, 0.01);
+                    for &want in &p4 {
+                        for r in 0..wf.num_segs {
+                            if wf.seg_ids[r] == want {
+                                if r != 0 {
+                                    wt[oy as usize][ox as usize] += wf.weights[r];
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let d0 = ((-C) * (wt[1][0] - wt[0][1]) + (-C) * (wt[0][0] - wt[1][1])) * 0.5;
+            let d1 = ((wt[0][0] - wt[1][1]) * (-C) + (wt[1][0] - wt[0][1]) * C) * 0.5;
+            vi.nodes[i].pos.x += d0.clamp(-0.333, 0.333);
+            vi.nodes[i].pos.y += d1.clamp(-0.333, 0.333);
+        }
+
+        if perturbation_range > 0.0 {
+            let range = perturbation_range + perturbation_range;
+            vi.nodes[i].pos.x += my_prng_vm() * range - perturbation_range;
+            vi.nodes[i].pos.y += my_prng_vm() * range - perturbation_range;
+        }
+    }
+}
+
+fn smooth_inner(
+    vi: &mut VectorImage,
+    seg_pixel_counts: &[usize],
+    params: &ContourSmootherParams,
+    mut gm_ctx: Option<&mut GmContext<'_>>,
+) {
     let n_nodes = vi.nodes.len();
     if n_nodes < 1 {
         return;
     }
+    let reset_pos = gm_ctx.is_none();
     let mut state = vec![0.0_f64; n_nodes * 2];
     let mut grad = vec![0.0_f64; n_nodes * 2];
     let mut dir = vec![0.0_f64; n_nodes * 2];
     for (i, nd) in vi.nodes.iter_mut().enumerate() {
-        nd.pos = nd.init_pos;
+        if reset_pos {
+            nd.pos = nd.init_pos;
+        }
         nd.state_offset = (i * 2) as i32;
         state[i * 2] = nd.pos.x;
         state[i * 2 + 1] = nd.pos.y;
@@ -202,6 +346,7 @@ pub fn smooth_contours(
             &mut state,
             &mut grad,
             &mut dir,
+            gm_ctx.as_deref_mut(),
         );
         if params.do_puncture_corners[phase] != 0 {
             puncture_corners(vi);
@@ -347,6 +492,7 @@ fn find_potential(
     seg_px: &[usize],
     params: &ContourSmootherParams,
     phase: usize,
+    gm_ctx: Option<&mut GmContext<'_>>,
 ) -> f64 {
     let wp = params.prior_strengths[phase];
     let len_w = params.length_penalty_weights[phase];
@@ -402,6 +548,11 @@ fn find_potential(
                 tot += node_displacement_sq(nd.pos.x, nd.pos.y, nd.init_pos.x, nd.init_pos.y);
             }
         }
+        1 => {
+            if let Some(ctx) = gm_ctx {
+                tot += ctx.gm.find_potential_exact(vi, ctx.src, Some(ctx.seg_map));
+            }
+        }
         2 => {
             for nd in &vi.nodes {
                 let r = nd.pos.sub(nd.init_pos).norm();
@@ -422,6 +573,7 @@ fn find_gradient(
     params: &ContourSmootherParams,
     phase: usize,
     grad: &mut [f64],
+    gm_ctx: Option<&mut GmContext<'_>>,
 ) {
     grad.fill(0.0);
     let wp = params.prior_strengths[phase];
@@ -503,6 +655,12 @@ fn find_gradient(
                 grad[i * 2] += mx + mx;
             }
         }
+        1 => {
+            if let Some(ctx) = gm_ctx {
+                ctx.gm
+                    .find_gradient_exact(vi, ctx.src, Some(ctx.seg_map), grad);
+            }
+        }
         2 => {
             for (i, nd) in vi.nodes.iter().enumerate() {
                 let m = nd.pos.sub(nd.init_pos);
@@ -546,6 +704,7 @@ fn add_triplet(
     grad[i_next * 2 + 1] += gn[1];
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_cg_phase(
     vi: &mut VectorImage,
     seg_px: &[usize],
@@ -554,6 +713,7 @@ fn run_cg_phase(
     state: &mut [f64],
     grad: &mut [f64],
     dir: &mut [f64],
+    mut gm_ctx: Option<&mut GmContext<'_>>,
 ) {
     let opt = &params.phases[phase];
     let n = state.len();
@@ -564,8 +724,8 @@ fn run_cg_phase(
     let mut knock_out = 0i32;
     let mut backup = vec![0.0_f64; n];
 
-    let mut cur_pot = find_potential(vi, seg_px, params, phase);
-    find_gradient(vi, seg_px, params, phase, grad);
+    let mut cur_pot = find_potential(vi, seg_px, params, phase, gm_ctx.as_deref_mut());
+    find_gradient(vi, seg_px, params, phase, grad, gm_ctx.as_deref_mut());
     let mut g_old_sq = 0.0_f64;
     for i in 0..n {
         dir[i] = -grad[i];
@@ -587,6 +747,7 @@ fn run_cg_phase(
                 &mut backup,
                 cur_pot,
                 &mut eps,
+                gm_ctx.as_deref_mut(),
             );
         }
 
@@ -605,7 +766,7 @@ fn run_cg_phase(
             knock_out = 0;
         }
 
-        find_gradient(vi, seg_px, params, phase, grad);
+        find_gradient(vi, seg_px, params, phase, grad, gm_ctx.as_deref_mut());
         let g_new_sq = dot_gg(grad);
         let beta = if g_old_sq.abs() < 1e-30 {
             0.0
@@ -639,6 +800,7 @@ fn quad_line_search(
     backup: &mut [f64],
     mut cur_pot: f64,
     eps: &mut f64,
+    mut gm_ctx: Option<&mut GmContext<'_>>,
 ) -> f64 {
     let saved_h = *eps;
     let max_dir = dir.iter().map(|d| d.abs()).fold(0.0_f64, f64::max);
@@ -659,12 +821,12 @@ fn quad_line_search(
             state[i] += h * dir[i];
         }
         sync_state_to_nodes(vi, state);
-        let f1 = find_potential(vi, seg_px, params, phase);
+        let f1 = find_potential(vi, seg_px, params, phase, gm_ctx.as_deref_mut());
         for i in 0..state.len() {
             state[i] += h * dir[i];
         }
         sync_state_to_nodes(vi, state);
-        let f2 = find_potential(vi, seg_px, params, phase);
+        let f2 = find_potential(vi, seg_px, params, phase, gm_ctx.as_deref_mut());
 
         let a = ((f2 - (f1 + f1)) + f0) / (h * (h + h));
         let mut delta = 0.0;
@@ -680,7 +842,7 @@ fn quad_line_search(
                     state[i] += delta * dir[i];
                 }
                 sync_state_to_nodes(vi, state);
-                f3 = find_potential(vi, seg_px, params, phase);
+                f3 = find_potential(vi, seg_px, params, phase, gm_ctx.as_deref_mut());
             }
         }
 
@@ -702,7 +864,7 @@ fn quad_line_search(
                 }
             }
             sync_state_to_nodes(vi, state);
-            cur_pot = find_potential(vi, seg_px, params, phase);
+            cur_pot = find_potential(vi, seg_px, params, phase, gm_ctx.as_deref_mut());
             st
         };
         total_step += step;

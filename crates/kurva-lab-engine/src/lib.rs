@@ -8,7 +8,7 @@ use kurva_lab_core::{
 use kurva_lab_export::{export_ai, export_dxf, export_eps, export_pdf, export_svg};
 use kurva_lab_geom::{
     BezierFitterParams, ContourSmootherParams, fit_contours_ex, smooth_contours,
-    trace_boundaries_ex,
+    smooth_contours_aa, trace_boundaries_ex,
 };
 use kurva_lab_segment::{PixelSegmenterParams, init_pixel_segmentation, run_over_segmentation};
 
@@ -101,7 +101,18 @@ impl VectorEngine {
         }
         let seg_px: Vec<usize> = pseg.segments.iter().map(|s| s.num_pixels).collect();
         self.vector_image = trace_boundaries_ex(&pseg, is_aa);
-        smooth_contours(&mut self.vector_image, &seg_px, &smooth_params);
+        if is_aa {
+            smooth_contours_aa(
+                &mut self.vector_image,
+                &seg_px,
+                &smooth_params,
+                &self.work_img,
+                &pseg.seg_map,
+                &self.palette,
+            );
+        } else {
+            smooth_contours(&mut self.vector_image, &seg_px, &smooth_params);
+        }
         fit_contours_ex(&mut self.vector_image, &bez_params);
         self.exporter_settings
             .set_num_vector_shapes(self.vector_image.regions.len());
