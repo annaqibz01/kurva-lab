@@ -1,6 +1,7 @@
 //! Vector format exporters (SVG, EPS, AI, PDF, DXF) for `kurva-lab`.
 
 pub mod ai;
+pub mod dxf;
 pub mod eps;
 pub mod pdf;
 pub mod svg;
@@ -8,6 +9,7 @@ pub mod svg;
 use kurva_lab_core::{Color4, ExporterSettings, VectorImage};
 
 pub use ai::export_ai;
+pub use dxf::export_dxf;
 pub use eps::export_eps;
 pub use pdf::export_pdf;
 pub use svg::export_svg;

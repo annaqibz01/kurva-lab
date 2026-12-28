@@ -163,6 +163,29 @@ fn run_parity_check() {
         total += 1;
         let exp = fs::read(out_dir.join("sharp_all.pdf")).unwrap();
         check_case("sharp_all.pdf", &exp, &eng.export_pdf_bytes(), &mut passed);
+
+        // sharp_all.dxf (dxf_mode = 2 polyline)
+        total += 1;
+        eng.exporter_settings.dxf_mode = 2;
+        let exp = strip_cr(&fs::read(out_dir.join("sharp_all.dxf")).unwrap());
+        check_case(
+            "sharp_all.dxf",
+            &exp,
+            eng.export_dxf_string().as_bytes(),
+            &mut passed,
+        );
+
+        // sharp_dxf_spline.dxf (dxf_mode = 0 SPLINE)
+        total += 1;
+        eng.exporter_settings.dxf_mode = 0;
+        let exp = strip_cr(&fs::read(out_dir.join("sharp_dxf_spline.dxf")).unwrap());
+        check_case(
+            "sharp_dxf_spline.dxf",
+            &exp,
+            eng.export_dxf_string().as_bytes(),
+            &mut passed,
+        );
+        eng.exporter_settings.dxf_mode = 2;
     }
 
     // 7: transparent.svg
