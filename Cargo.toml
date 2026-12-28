@@ -1,0 +1,17 @@
+[package]
+name = "kurva-lab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Fast iteration profiles for algorithm & architecture R&D
+[profile.dev]
+opt-level = 0
+debug = 1          # Line tables only: faster linking & smaller target/
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 2      # Keep dependencies fast while local code compiles quickly
+
+[profile.release]
+lto = "thin"
