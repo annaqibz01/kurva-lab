@@ -44,7 +44,7 @@ pub struct ExactGmEngine {
     h: usize,
     crumbs: Vec<BreadCrumb>,
     grid: Vec<PixelList>,
-    active_cells: Vec<usize>,
+    active_cells: Vec<(usize, usize, usize)>,
     rendered: Vec<[f32; 4]>,
     cell_sse: Vec<f64>,
     total_sse: f64,
@@ -99,7 +99,7 @@ impl ExactGmEngine {
         let f1 = out[1] - uc.d[1] as f32 * INV_255_GM;
         let f2 = out[2] - uc.d[2] as f32 * INV_255_GM;
         let f3 = out[3] - uc.d[3] as f32 * INV_255_GM;
-        (f3 * f3 + f1 * f1 + f0 * f0 + 0.0_f32 + f2 * f2) as f64
+        (f3 * f3 + f1 * f1 + f0 * f0 + f2 * f2) as f64
     }
 
     fn build(&mut self, vi: &VectorImage, img: &Array2<Color4<u8>>, seg_map: Option<&PixelMap>) {
@@ -141,17 +141,17 @@ impl ExactGmEngine {
                 }
             }
             self.cell_sse.resize(total_px, 0.0);
-            let mut sum = 0.0_f64;
             let img_data = img.data();
             for cell in 0..total_px {
-                let e = Self::pixel_err_sq(self.rendered[cell], img_data[cell]);
-                self.cell_sse[cell] = e;
-                sum += e;
+                self.cell_sse[cell] = Self::pixel_err_sq(self.rendered[cell], img_data[cell]);
             }
-            self.total_sse = sum;
+            self.total_sse = kurva_lab_core::simd::sum_err_sq_rgba_batch(
+                &self.rendered[..total_px],
+                &img_data[..total_px],
+            );
         } else {
             // Sparse O(perimeter) reset: clear only previously touched cells.
-            for &cell in &self.active_cells {
+            for &(_, _, cell) in &self.active_cells {
                 self.grid[cell] = PixelList::default();
             }
             self.active_cells.clear();
@@ -234,10 +234,12 @@ impl ExactGmEngine {
             edge_t: et,
             angle: self.cur_angle as f32,
         };
-        let cell = py as usize * self.w + px as usize;
+        let ux = px as usize;
+        let uy = py as usize;
+        let cell = uy * self.w + ux;
         if self.grid[cell].head == 0 {
             self.grid[cell].head = cid;
-            self.active_cells.push(cell);
+            self.active_cells.push((ux, uy, cell));
         } else {
             let tail = self.grid[cell].tail;
             self.crumbs[tail].next = cid;
@@ -733,10 +735,8 @@ impl ExactGmEngine {
         let active = std::mem::take(&mut self.active_cells);
         let img_data = img.data();
         let mut total = self.total_sse;
-        for &cell in &active {
+        for &(x, y, cell) in &active {
             if self.grid[cell].head != 0 {
-                let x = cell % w;
-                let y = cell / w;
                 if need_close {
                     self.close_pixel(vi, x as i32, y as i32);
                 }
@@ -766,10 +766,8 @@ impl ExactGmEngine {
         }
         let need_close = !self.cells_closed;
         let active = std::mem::take(&mut self.active_cells);
-        for &cell in &active {
+        for &(x, y, cell) in &active {
             if self.grid[cell].head != 0 {
-                let x = cell % w;
-                let y = cell / w;
                 if need_close {
                     self.close_pixel(vi, x as i32, y as i32);
                 }

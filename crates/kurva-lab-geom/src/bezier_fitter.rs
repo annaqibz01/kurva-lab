@@ -44,14 +44,13 @@ fn follow_contour(vi: &VectorImage, r: usize, start: usize, dir: i32, match_type
     start
 }
 
-fn compute_data_and_time(
-    vi: &mut VectorImage,
+fn compute_data_and_time_ro(
+    vi: &VectorImage,
     r: usize,
     s: usize,
     mut e: usize,
-    mark_interior: bool,
 ) -> (Vec<f64>, Vec<Vec2<f64>>) {
-    let reg_nodes = vi.regions[r].node_indices.clone();
+    let reg_nodes = &vi.regions[r].node_indices;
     let n = reg_nodes.len();
     while e < s {
         e += n;
@@ -73,9 +72,6 @@ fn compute_data_and_time(
         } else {
             t_out[j] = t_out[j - 1] + pt.sub(pts_out[j - 1]).norm();
         }
-        if mark_interior {
-            vi.nodes[nid].node_type = 2;
-        }
     }
     let mut total_len = t_out[k - 1] + p3.sub(pts_out[k - 1]).norm();
     if total_len == 0.0 {
@@ -88,12 +84,13 @@ fn compute_data_and_time(
 }
 
 fn fit_bezier_curve(
-    vi: &mut VectorImage,
+    vi: &VectorImage,
     r: usize,
     s: usize,
     mut e: usize,
     mark_interior: bool,
 ) -> (CubicBezier2, f64) {
+    let _ = mark_interior;
     let reg_nodes = &vi.regions[r].node_indices;
     let n = reg_nodes.len();
     let mut curve = CubicBezier2::default();
@@ -108,7 +105,7 @@ fn fit_bezier_curve(
     curve.cp[2] = vi.nodes[reg_nodes[(e + n - 1) % n]].pos;
     curve.cp[3] = vi.nodes[reg_nodes[e % n]].pos;
 
-    let (t, pts) = compute_data_and_time(vi, r, s, e, mark_interior);
+    let (t, pts) = compute_data_and_time_ro(vi, r, s, e);
     let k = pts.len();
     if k == 0 {
         return (curve, 0.0);
@@ -295,6 +292,9 @@ fn frag_dislike(vi: &mut VectorImage, r: usize, s: usize, f: &mut Frag, ds: i32,
 }
 
 fn fit_all_bezier_curves(vi: &mut VectorImage) {
+    use rayon::prelude::*;
+
+    let mut jobs: Vec<(usize, usize, usize, usize)> = Vec::new();
     for r in 0..vi.regions.len() {
         let n = vi.regions[r].node_indices.len();
         for i in 0..n {
@@ -307,10 +307,41 @@ fn fit_all_bezier_curves(vi: &mut VectorImage) {
                 }
                 let cidx = vi.nodes[nid].curve_idx;
                 if cidx >= 0 && (cidx as usize) < vi.bezier_curves.len() {
-                    let (curve, _) = fit_bezier_curve(vi, r, s, e, true);
-                    vi.bezier_curves[cidx as usize] = curve;
+                    jobs.push((r, s, e, cidx as usize));
                 }
             }
+        }
+    }
+    for &(r, s, e, _) in &jobs {
+        let n = vi.regions[r].node_indices.len();
+        let mut ee = e;
+        while ee < s {
+            ee += n;
+        }
+        if ee > s + 1 {
+            let k = ee - s - 1;
+            for j in 0..k {
+                let nid = vi.regions[r].node_indices[(s + 1 + j) % n];
+                vi.nodes[nid].node_type = 2;
+            }
+        }
+    }
+    if jobs.len() >= 16 {
+        let vi_ref: &VectorImage = vi;
+        let results: Vec<(usize, CubicBezier2)> = jobs
+            .par_iter()
+            .map(|&(r, s, e, cidx)| {
+                let (curve, _) = fit_bezier_curve(vi_ref, r, s, e, false);
+                (cidx, curve)
+            })
+            .collect();
+        for (cidx, curve) in results {
+            vi.bezier_curves[cidx] = curve;
+        }
+    } else {
+        for (r, s, e, cidx) in jobs {
+            let (curve, _) = fit_bezier_curve(vi, r, s, e, false);
+            vi.bezier_curves[cidx] = curve;
         }
     }
 }

@@ -771,5 +771,10 @@ fn run_profile() {
     eng.load_bgra(&bgra512, 512, 512);
     let tm = eng.run_pipeline_with_preset_profiled(true, 3, true, 4, true);
     println!("synth_aa_512     (512x512): {}", tm.format_line());
+    let bgra1024 = synthetic_aa_bgra(1024, 1024);
+    let mut eng = VectorEngine::default();
+    eng.load_bgra(&bgra1024, 1024, 1024);
+    let tm = eng.run_pipeline_with_preset_profiled(true, 3, true, 4, true);
+    println!("synth_aa_1024    (1024x1024): {}", tm.format_line());
 }
 

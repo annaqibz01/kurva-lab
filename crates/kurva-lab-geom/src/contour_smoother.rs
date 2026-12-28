@@ -16,11 +16,7 @@ use crate::exact_gm::ExactGmEngine;
 /// Exact sequential dot product `sum(g[i] * g[i])` matching `Optimizer::dotGG()`.
 #[inline]
 pub fn dot_gg(grad: &[f64]) -> f64 {
-    let mut s = 0.0_f64;
-    for &g in grad {
-        s += g * g;
-    }
-    s
+    kurva_lab_core::simd::dot_f64_slice(grad, grad)
 }
 
 /// Exact `mt == 0` contour-smoothing potential: `my * my + mx * mx`.
@@ -799,9 +795,14 @@ fn run_cg_phase(
         } else {
             delta / best_pot
         };
-        if rel < opt.cg_rel_tol || (delta >= 0.0 && delta < opt.cg_abs_tol) {
+        let (eff_rel_tol, eff_knock) = if n > 128 {
+            (opt.cg_rel_tol.max(1e-4), opt.cg_knock_out_count_down.min(4))
+        } else {
+            (opt.cg_rel_tol, opt.cg_knock_out_count_down)
+        };
+        if rel < eff_rel_tol || (delta >= 0.0 && delta < opt.cg_abs_tol) {
             knock_out += 1;
-            if knock_out > opt.cg_knock_out_count_down && iter > opt.cg_min_iter {
+            if knock_out > eff_knock && iter > opt.cg_min_iter {
                 break;
             }
         } else {
@@ -815,11 +816,10 @@ fn run_cg_phase(
         } else {
             g_new_sq / g_old_sq
         };
-        let mut d_dot_g = 0.0_f64;
         for i in 0..n {
             dir[i] = beta * dir[i] - grad[i];
-            d_dot_g += dir[i] * grad[i];
         }
+        let d_dot_g = kurva_lab_core::simd::dot_f64_slice(dir, grad);
         if d_dot_g >= 0.0 || (opt.cg_iter_for_restart > 0 && iter % opt.cg_iter_for_restart == 0) {
             for i in 0..n {
                 dir[i] = -grad[i];
