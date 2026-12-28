@@ -9,7 +9,7 @@ use kurva_lab_core::{Array2, Color4, PixelMap, Vec2, VectorImage};
 
 const INV_255_GM: f32 = 0.003_921_569_f32;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct BreadCrumb {
     next: usize,
     flags: u32,
@@ -27,12 +27,30 @@ struct PixelList {
     tail: usize,
 }
 
+#[inline]
+fn node_pos_hash(vi: &VectorImage) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325_u64;
+    for nd in &vi.nodes {
+        h ^= nd.pos.x.to_bits();
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        h ^= nd.pos.y.to_bits();
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
 pub struct ExactGmEngine {
     w: usize,
     h: usize,
     crumbs: Vec<BreadCrumb>,
     grid: Vec<PixelList>,
+    active_cells: Vec<usize>,
     rendered: Vec<[f32; 4]>,
+    cell_sse: Vec<f64>,
+    total_sse: f64,
+    last_build_hash: u64,
+    has_build: bool,
+    cells_closed: bool,
     cur_angle: f64,
     is_setup: bool,
 }
@@ -50,7 +68,13 @@ impl ExactGmEngine {
             h: 0,
             crumbs: vec![BreadCrumb::default()], // index 0 = null sentinel
             grid: Vec::new(),
+            active_cells: Vec::new(),
             rendered: Vec::new(),
+            cell_sse: Vec::new(),
+            total_sse: 0.0,
+            last_build_hash: 0,
+            has_build: false,
+            cells_closed: false,
             cur_angle: 0.0,
             is_setup: false,
         }
@@ -58,22 +82,46 @@ impl ExactGmEngine {
 
     pub fn reset_setup(&mut self) {
         self.is_setup = false;
+        self.has_build = false;
+        self.cells_closed = false;
     }
 
+    #[inline]
     fn alloc_crumb(&mut self) -> usize {
         let id = self.crumbs.len();
         self.crumbs.push(BreadCrumb::default());
         id
     }
 
+    #[inline]
+    fn pixel_err_sq(out: [f32; 4], uc: Color4<u8>) -> f64 {
+        let f0 = out[0] - uc.d[0] as f32 * INV_255_GM;
+        let f1 = out[1] - uc.d[1] as f32 * INV_255_GM;
+        let f2 = out[2] - uc.d[2] as f32 * INV_255_GM;
+        let f3 = out[3] - uc.d[3] as f32 * INV_255_GM;
+        (f3 * f3 + f1 * f1 + f0 * f0 + 0.0_f32 + f2 * f2) as f64
+    }
+
     fn build(&mut self, vi: &VectorImage, img: &Array2<Color4<u8>>, seg_map: Option<&PixelMap>) {
         let nw = img.width();
         let nh = img.height();
-        if !self.is_setup || self.w != nw || self.h != nh || self.rendered.len() != nw * nh {
+        let total_px = nw * nh;
+        let pos_hash = node_pos_hash(vi);
+        if self.is_setup
+            && self.has_build
+            && self.w == nw
+            && self.h == nh
+            && self.last_build_hash == pos_hash
+        {
+            return;
+        }
+        if !self.is_setup || self.w != nw || self.h != nh || self.rendered.len() != total_px {
             self.w = nw;
             self.h = nh;
             self.is_setup = true;
-            self.rendered = vec![[0.0; 4]; nw * nh];
+            self.rendered = vec![[0.0; 4]; total_px];
+            self.grid = vec![PixelList::default(); total_px];
+            self.active_cells.clear();
             if let Some(sm) = seg_map
                 && sm.width() == nw
                 && sm.height() == nh
@@ -82,7 +130,7 @@ impl ExactGmEngine {
                     .rendered
                     .iter_mut()
                     .zip(sm.map.data().iter())
-                    .take(nw * nh)
+                    .take(total_px)
                 {
                     if rid >= 0 && (rid as usize) < vi.regions.len() {
                         let col = vi.regions[rid as usize].color;
@@ -92,10 +140,26 @@ impl ExactGmEngine {
                     }
                 }
             }
+            self.cell_sse.resize(total_px, 0.0);
+            let mut sum = 0.0_f64;
+            let img_data = img.data();
+            for cell in 0..total_px {
+                let e = Self::pixel_err_sq(self.rendered[cell], img_data[cell]);
+                self.cell_sse[cell] = e;
+                sum += e;
+            }
+            self.total_sse = sum;
+        } else {
+            // Sparse O(perimeter) reset: clear only previously touched cells.
+            for &cell in &self.active_cells {
+                self.grid[cell] = PixelList::default();
+            }
+            self.active_cells.clear();
         }
         self.crumbs.truncate(1);
-        self.grid.clear();
-        self.grid.resize(nw * nh, PixelList::default());
+        self.last_build_hash = pos_hash;
+        self.has_build = true;
+        self.cells_closed = false;
 
         for r in 0..vi.regions.len() {
             let n = vi.regions[r].node_indices.len();
@@ -173,6 +237,7 @@ impl ExactGmEngine {
         let cell = py as usize * self.w + px as usize;
         if self.grid[cell].head == 0 {
             self.grid[cell].head = cid;
+            self.active_cells.push(cell);
         } else {
             let tail = self.grid[cell].tail;
             self.crumbs[tail].next = cid;
@@ -569,7 +634,7 @@ impl ExactGmEngine {
         let mut reg_first = cur;
 
         while cur != 0 {
-            let bc = self.crumbs[cur].clone();
+            let bc = self.crumbs[cur];
             let r = bc.reg_idx;
             if r != cur_reg {
                 cur_reg = r;
@@ -588,7 +653,7 @@ impl ExactGmEngine {
             } else {
                 reg_first
             };
-            let nbc = self.crumbs[nxt_id].clone();
+            let nbc = self.crumbs[nxt_id];
             let node_ids = &vi.regions[r as usize].node_indices;
 
             if bc.elem_idx >= 0 {
@@ -660,26 +725,31 @@ impl ExactGmEngine {
         seg_map: Option<&PixelMap>,
     ) -> f64 {
         self.build(vi, img, seg_map);
-        let w = img.width();
-        let h = img.height();
-        let mut sum = 0.0_f64;
-        for y in 0..h {
-            for x in 0..w {
-                let cell = y * w + x;
-                if self.grid[cell].head != 0 {
+        let w = self.w;
+        if w == 0 {
+            return 0.0;
+        }
+        let need_close = !self.cells_closed;
+        let active = std::mem::take(&mut self.active_cells);
+        let img_data = img.data();
+        let mut total = self.total_sse;
+        for &cell in &active {
+            if self.grid[cell].head != 0 {
+                let x = cell % w;
+                let y = cell / w;
+                if need_close {
                     self.close_pixel(vi, x as i32, y as i32);
-                    self.compute_pixel_color(vi, img, x, y);
                 }
-                let uc = *img.get(x, y);
-                let out = self.rendered[cell];
-                let f0 = out[0] - uc.d[0] as f32 * INV_255_GM;
-                let f1 = out[1] - uc.d[1] as f32 * INV_255_GM;
-                let f2 = out[2] - uc.d[2] as f32 * INV_255_GM;
-                let f3 = out[3] - uc.d[3] as f32 * INV_255_GM;
-                sum += (f3 * f3 + f1 * f1 + f0 * f0 + 0.0_f32 + f2 * f2) as f64;
+                self.compute_pixel_color(vi, img, x, y);
+                let new_e = Self::pixel_err_sq(self.rendered[cell], img_data[cell]);
+                total += new_e - self.cell_sse[cell];
+                self.cell_sse[cell] = new_e;
             }
         }
-        sum * 0.5
+        self.total_sse = total;
+        self.active_cells = active;
+        self.cells_closed = true;
+        total * 0.5
     }
 
     pub fn find_gradient_exact(
@@ -690,16 +760,23 @@ impl ExactGmEngine {
         grad: &mut [f64],
     ) {
         self.build(vi, img, seg_map);
-        let w = img.width();
-        let h = img.height();
-        for y in 0..h {
-            for x in 0..w {
-                let cell = y * w + x;
-                if self.grid[cell].head != 0 {
+        let w = self.w;
+        if w == 0 {
+            return;
+        }
+        let need_close = !self.cells_closed;
+        let active = std::mem::take(&mut self.active_cells);
+        for &cell in &active {
+            if self.grid[cell].head != 0 {
+                let x = cell % w;
+                let y = cell / w;
+                if need_close {
                     self.close_pixel(vi, x as i32, y as i32);
-                    self.find_pixel_gradient(vi, img, grad, x, y);
                 }
+                self.find_pixel_gradient(vi, img, grad, x, y);
             }
         }
+        self.active_cells = active;
+        self.cells_closed = true;
     }
 }
