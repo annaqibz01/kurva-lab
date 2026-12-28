@@ -520,34 +520,250 @@ pub fn run_over_segmentation(
     }
 
     st.update_statistics(&colors);
-    if params.min_num_pixels > 0 {
-        let min_px = params.min_num_pixels;
-        for y in 0..h {
-            let row = y * w;
-            let has_down = y + 1 < h;
-            for x in 0..w {
-                let k = row + x;
-                let mut s1 = st.id_of_compress(k) as usize;
-                if x + 1 < w {
-                    let k2 = k + 1;
-                    let s2 = st.id_of_compress(k2) as usize;
-                    if s2 != s1 && (st.cnt[s1] < min_px || st.cnt[s2] < min_px) {
-                        st.merge_segments(s1, s2);
-                        s1 = st.id_of_compress(k) as usize;
-                    }
+    if st.max_id >= 0 {
+        run_rag_merge(&mut st, lam_fin, params.min_num_pixels, spw, spp);
+        st.update_statistics(&colors);
+    }
+    st.write_back(pseg);
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RagEdge {
+    cost: f32,
+    u: usize,
+    v: usize,
+    vu: u32,
+    vv: u32,
+}
+
+impl PartialEq for RagEdge {
+    fn eq(&self, other: &Self) -> bool {
+        self.cost.to_bits() == other.cost.to_bits()
+            && self.u == other.u
+            && self.v == other.v
+            && self.vu == other.vu
+            && self.vv == other.vv
+    }
+}
+
+impl Eq for RagEdge {}
+
+impl PartialOrd for RagEdge {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RagEdge {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Min-heap order: lowest cost popped first, deterministic (u, v) tie-breaker.
+        other
+            .cost
+            .total_cmp(&self.cost)
+            .then_with(|| other.u.cmp(&self.u))
+            .then_with(|| other.v.cmp(&self.v))
+            .then_with(|| other.vu.cmp(&self.vu))
+            .then_with(|| other.vv.cmp(&self.vv))
+    }
+}
+
+/// Global priority-queue Region Adjacency Graph (RAG) merge in Oklab space.
+///
+/// 1. Merges the globally lowest Ward-cost neighbor pair while `cost < lam_fin`.
+/// 2. Merges any remaining specks (`cnt < min_px`) into their perceptually closest neighbor.
+fn run_rag_merge(st: &mut ExactSegState, lam_fin: f32, min_px: usize, spw: f32, spp: f32) {
+    use std::collections::{BTreeSet, BinaryHeap};
+
+    let n_seg = (st.max_id + 1).max(0) as usize;
+    if n_seg <= 1 {
+        return;
+    }
+
+    let mut adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n_seg];
+    let w = st.w;
+    let h = st.h;
+    for y in 0..h {
+        let row = y * w;
+        let has_down = y + 1 < h;
+        for x in 0..w {
+            let k = row + x;
+            let a = st.map[k];
+            if a < 0 || a as usize >= n_seg {
+                continue;
+            }
+            let au = a as usize;
+            if x + 1 < w {
+                let b = st.map[k + 1];
+                if b >= 0 && (b as usize) < n_seg && b != a {
+                    let bu = b as usize;
+                    adj[au].insert(bu);
+                    adj[bu].insert(au);
                 }
-                if has_down {
-                    let k2 = k + w;
-                    let s2 = st.id_of_compress(k2) as usize;
-                    if s2 != s1 && (st.cnt[s1] < min_px || st.cnt[s2] < min_px) {
-                        st.merge_segments(s1, s2);
+            }
+            if has_down {
+                let b = st.map[k + w];
+                if b >= 0 && (b as usize) < n_seg && b != a {
+                    let bu = b as usize;
+                    adj[au].insert(bu);
+                    adj[bu].insert(au);
+                }
+            }
+        }
+    }
+
+    let mut alive: Vec<bool> = (0..n_seg).map(|i| st.cnt[i] > 0).collect();
+    let mut ver = vec![0u32; n_seg];
+    let mut heap = BinaryHeap::new();
+
+    for (u, nbs) in adj.iter().enumerate() {
+        if !alive[u] {
+            continue;
+        }
+        for &v in nbs {
+            if v > u && alive[v] {
+                let cost = compute_merge_metric(st.cnt[u], st.sum[u], st.cnt[v], st.sum[v], spw, spp);
+                if cost.is_finite() && cost < lam_fin {
+                    heap.push(RagEdge {
+                        cost,
+                        u,
+                        v,
+                        vu: 0,
+                        vv: 0,
+                    });
+                }
+            }
+        }
+    }
+
+    let absorb = |st: &mut ExactSegState,
+                  adj: &mut [BTreeSet<usize>],
+                  alive: &mut [bool],
+                  ver: &mut [u32],
+                  a: usize,
+                  b: usize|
+     -> usize {
+        // Union by size so adjacency updates touch the smaller neighbor set.
+        let (keep, drop) = if st.cnt[a] >= st.cnt[b] {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        st.merge_segments(keep, drop);
+        alive[drop] = false;
+        ver[keep] = ver[keep].wrapping_add(1);
+
+        let moved = std::mem::take(&mut adj[drop]);
+        for nb in moved {
+            adj[nb].remove(&drop);
+            if nb != keep && alive[nb] {
+                adj[keep].insert(nb);
+                adj[nb].insert(keep);
+            }
+        }
+        adj[keep].remove(&drop);
+        keep
+    };
+
+    // Phase 1: global lowest-cost merges below lam_fin.
+    while let Some(edge) = heap.pop() {
+        if edge.cost >= lam_fin {
+            break;
+        }
+        if !alive[edge.u]
+            || !alive[edge.v]
+            || ver[edge.u] != edge.vu
+            || ver[edge.v] != edge.vv
+        {
+            continue;
+        }
+        let keep = absorb(st, &mut adj, &mut alive, &mut ver, edge.u, edge.v);
+        let v_keep = ver[keep];
+        for &nb in &adj[keep] {
+            if alive[nb] {
+                let cost =
+                    compute_merge_metric(st.cnt[keep], st.sum[keep], st.cnt[nb], st.sum[nb], spw, spp);
+                if cost.is_finite() && cost < lam_fin {
+                    let (u, v, vu, vv) = if keep < nb {
+                        (keep, nb, v_keep, ver[nb])
+                    } else {
+                        (nb, keep, ver[nb], v_keep)
+                    };
+                    heap.push(RagEdge { cost, u, v, vu, vv });
+                }
+            }
+        }
+    }
+
+    // Phase 2: merge remaining specks (< min_px) into their perceptually closest neighbor.
+    if min_px > 0 {
+        let mut specks = BinaryHeap::new();
+        for (u, &is_alive) in alive.iter().enumerate() {
+            if is_alive && st.cnt[u] < min_px {
+                for &v in &adj[u] {
+                    if alive[v] {
+                        let cost =
+                            compute_merge_metric(st.cnt[u], st.sum[u], st.cnt[v], st.sum[v], spw, spp);
+                        if cost.is_finite() {
+                            let (lo, hi, vlo, vhi) = if u < v {
+                                (u, v, ver[u], ver[v])
+                            } else {
+                                (v, u, ver[v], ver[u])
+                            };
+                            specks.push(RagEdge {
+                                cost,
+                                u: lo,
+                                v: hi,
+                                vu: vlo,
+                                vv: vhi,
+                            });
+                        }
                     }
                 }
             }
         }
-        st.update_statistics(&colors);
+        while let Some(edge) = specks.pop() {
+            if !alive[edge.u]
+                || !alive[edge.v]
+                || ver[edge.u] != edge.vu
+                || ver[edge.v] != edge.vv
+            {
+                continue;
+            }
+            if st.cnt[edge.u] >= min_px && st.cnt[edge.v] >= min_px {
+                continue;
+            }
+            let keep = absorb(st, &mut adj, &mut alive, &mut ver, edge.u, edge.v);
+            if st.cnt[keep] < min_px {
+                let v_keep = ver[keep];
+                for &nb in &adj[keep] {
+                    if alive[nb] {
+                        let cost = compute_merge_metric(
+                            st.cnt[keep],
+                            st.sum[keep],
+                            st.cnt[nb],
+                            st.sum[nb],
+                            spw,
+                            spp,
+                        );
+                        if cost.is_finite() {
+                            let (lo, hi, vlo, vhi) = if keep < nb {
+                                (keep, nb, v_keep, ver[nb])
+                            } else {
+                                (nb, keep, ver[nb], v_keep)
+                            };
+                            specks.push(RagEdge {
+                                cost,
+                                u: lo,
+                                v: hi,
+                                vu: vlo,
+                                vv: vhi,
+                            });
+                        }
+                    }
+                }
+            }
+        }
     }
-    st.write_back(pseg);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -648,4 +864,45 @@ pub fn compute_merge_metric(
         m -= ((p1 + p2) - p12) * spw;
     }
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rag_merge_merges_closest_oklab_neighbor_first() {
+        // 3x1 image:
+        //   (0,0): black (seg 0, 2px tall via 3x2)
+        //   (1,0): light gray speck (1px)
+        //   (2,0): white (seg 2)
+        // A scanline merge would blindly merge the light-gray speck into black (left neighbor),
+        // whereas RAG must merge it into white (perceptually closest in Oklab).
+        let (w, h) = (3usize, 3usize);
+        let mut img = Array2::new(w, h);
+        for y in 0..h {
+            *img.get_mut(0, y) = Color4::new(0, 0, 0, 255);
+            *img.get_mut(2, y) = Color4::new(255, 255, 255, 255);
+            *img.get_mut(1, y) = if y == 1 {
+                Color4::new(220, 220, 220, 255) // 1px light-gray speck
+            } else {
+                Color4::new(0, 0, 0, 255)
+            };
+        }
+        let mut pseg = PixelSegmentation::default();
+        pseg.seg_map.set_size(w, h);
+        for y in 0..h {
+            *pseg.seg_map.map.get_mut(0, y) = 0;
+            *pseg.seg_map.map.get_mut(2, y) = 2;
+            *pseg.seg_map.map.get_mut(1, y) = if y == 1 { 1 } else { 0 };
+        }
+        let colors = preconvert_image_colors(&img);
+        let mut st = ExactSegState::from_segmentation(&pseg);
+        st.update_statistics(&colors);
+        run_rag_merge(&mut st, 0.0, 2, 0.0, 1.0);
+        st.update_statistics(&colors);
+        // The speck at (1, 1) must now share the same region ID as white (2, 1), NOT black (0, 1).
+        assert_eq!(st.map[1 + w], st.map[2 + w]);
+        assert_ne!(st.map[1 + w], st.map[w]);
+    }
 }

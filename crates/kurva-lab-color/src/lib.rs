@@ -12,4 +12,6 @@ pub use classifier::{
 };
 pub use edge_image::{ColorHistogram, EdgeImage};
 pub use palette_finder::{PaletteFinder, randomize_color};
-pub use preprocessor::{apply_gaussian_5x5, flatten, is_transparent, load_from_bgra};
+pub use preprocessor::{
+    apply_bilateral_oklab_5x5, apply_gaussian_5x5, flatten, is_transparent, load_from_bgra,
+};
