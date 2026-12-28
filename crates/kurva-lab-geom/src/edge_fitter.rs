@@ -6,7 +6,8 @@
 //! points through their `HalfEdge` orientation bits.
 
 use kurva_lab_core::{
-    CubicBezier2, EdgePrimitive, Node, NodeId, QuadBezier2, SharedEdge, Vec2, VectorGraph,
+    Color4, CubicBezier2, EdgePrimitive, Node, NodeId, QuadBezier2, SharedEdge, Vec2, VectorGraph,
+    oklab,
 };
 use rayon::prelude::*;
 
@@ -143,10 +144,66 @@ fn frag_dislike(
     if ds < de { -diff } else { diff }
 }
 
+const COLLINEAR_LINE_TOL_SQ: f64 = 0.04 * 0.04;
+
+/// Maximum squared perpendicular distance of intermediate chain nodes from chord `(chain[s], chain[e])`.
+fn max_perp_dist_sq(nodes: &[Node], chain: &[NodeId], s: usize, e: usize) -> f64 {
+    if e <= s + 1 {
+        return 0.0;
+    }
+    let p0 = nodes[chain[s].0 as usize].pos;
+    let p1 = nodes[chain[e].0 as usize].pos;
+    let dx = p1.x - p0.x;
+    let dy = p1.y - p0.y;
+    let len_sq = dx * dx + dy * dy;
+    let mut max_d2 = 0.0_f64;
+    for node_id in &chain[(s + 1)..e] {
+        let p = nodes[node_id.0 as usize].pos;
+        let d2 = if len_sq <= 1e-18 {
+            let ex = p.x - p0.x;
+            let ey = p.y - p0.y;
+            ex * ex + ey * ey
+        } else {
+            let cross = (p.x - p0.x) * dy - (p.y - p0.y) * dx;
+            (cross * cross) / len_sq
+        };
+        if d2 > max_d2 {
+            max_d2 = d2;
+        }
+    }
+    max_d2
+}
+
+/// Computes an adaptive threshold multiplier for `edge` based on perceptual Oklab ΔE
+/// across its adjacent faces.
+///
+/// - High contrast (`ΔE >= 0.25`): `0.65×` (tighter fit for sharp silhouettes/logos)
+/// - Low contrast (`ΔE <= 0.03`): `1.65×` (fewer redundant curves on subtle tone shifts)
+fn edge_error_scale(edge: &SharedEdge, region_colors: &[Color4<u8>]) -> f64 {
+    if region_colors.is_empty() {
+        return 1.0;
+    }
+    let lf = edge.left_face;
+    let rf = edge.right_face;
+    if lf < 0 || rf < 0 {
+        return 0.65;
+    }
+    let (Some(&cl), Some(&cr)) = (region_colors.get(lf as usize), region_colors.get(rf as usize))
+    else {
+        return 1.0;
+    };
+    let a = oklab::bgra_u8_to_oklaba_f32(cl);
+    let b = oklab::bgra_u8_to_oklaba_f32(cr);
+    let de = oklab::oklaba_dist_sq_f32(a, b).sqrt() as f64;
+    let t = ((de - 0.03) / (0.25 - 0.03)).clamp(0.0, 1.0);
+    1.65 + t * (0.65 - 1.65)
+}
+
 fn fit_single_edge(
     nodes: &[Node],
     edge: &SharedEdge,
     params: &BezierFitterParams,
+    error_scale: f64,
 ) -> Vec<EdgePrimitive> {
     let chain = &edge.nodes;
     let len = chain.len();
@@ -172,13 +229,12 @@ fn fit_single_edge(
         })
         .collect();
 
-    let mut thresh = params.stat_thresh_initial;
+    let thresh_init = params.stat_thresh_initial * error_scale;
+    let thresh_final = params.stat_thresh_final * error_scale;
+    let mut thresh = thresh_init;
     let mut mult = 1.0_f64;
-    if params.stat_thresh_initial > 0.0
-        && params.stat_thresh_final > params.stat_thresh_initial
-        && params.max_iterations > 0
-    {
-        let log_step = (params.stat_thresh_final / params.stat_thresh_initial).ln()
+    if thresh_init > 0.0 && thresh_final > thresh_init && params.max_iterations > 0 {
+        let log_step = (thresh_final / thresh_init).ln()
             / (params.max_iterations as f64 * params.ramp_fraction);
         mult = log_step.exp();
     }
@@ -222,7 +278,7 @@ fn fit_single_edge(
         if (iter as f64) < params.max_iterations as f64 * params.ramp_fraction {
             thresh *= mult;
         } else {
-            thresh = params.stat_thresh_final;
+            thresh = thresh_final;
         }
     }
 
@@ -233,7 +289,7 @@ fn fit_single_edge(
         let e = s + frags[fi].length;
         let sn = chain[s];
         let en = chain[e];
-        if e <= s + 1 {
+        if e <= s + 1 || max_perp_dist_sq(nodes, chain, s, e) <= COLLINEAR_LINE_TOL_SQ {
             prims.push(EdgePrimitive::Line {
                 start_node: sn,
                 end_node: en,
@@ -252,17 +308,29 @@ fn fit_single_edge(
     prims
 }
 
-/// Fits every unique [`SharedEdge`] in `graph` **exactly once** (parallelized via `rayon`
-/// when `edges.len() >= 16`).
+/// Fits every unique [`SharedEdge`] in `graph` **exactly once** with uniform error budget.
 pub fn fit_graph_edges(graph: &mut VectorGraph, params: &BezierFitterParams) {
+    fit_graph_edges_adaptive(graph, params, &[]);
+}
+
+/// Fits every unique [`SharedEdge`] in `graph` **exactly once** (parallelized via `rayon`
+/// when `edges.len() >= 16`) using an adaptive Oklab ΔE error budget per boundary contrast
+/// and demoting collinear sub-chains to [`EdgePrimitive::Line`].
+pub fn fit_graph_edges_adaptive(
+    graph: &mut VectorGraph,
+    params: &BezierFitterParams,
+    region_colors: &[Color4<u8>],
+) {
     let nodes = &graph.nodes;
     if graph.edges.len() >= 16 {
         graph.edges.par_iter_mut().for_each(|edge| {
-            edge.fitted_segments = fit_single_edge(nodes, edge, params);
+            let scale = edge_error_scale(edge, region_colors);
+            edge.fitted_segments = fit_single_edge(nodes, edge, params, scale);
         });
     } else {
         for edge in &mut graph.edges {
-            edge.fitted_segments = fit_single_edge(nodes, edge, params);
+            let scale = edge_error_scale(edge, region_colors);
+            edge.fitted_segments = fit_single_edge(nodes, edge, params, scale);
         }
     }
 }
@@ -365,5 +433,57 @@ mod tests {
         assert_ne!(r0_c.curve_type, r1_c.curve_type);
         assert_eq!(r0_c.start_node, r1_c.end_node);
         assert_eq!(r0_c.end_node, r1_c.start_node);
+    }
+
+    #[test]
+    fn collinear_chain_emits_line_primitive() {
+        let nodes = vec![
+            make_node(0.0, 0.0, 3),
+            make_node(2.0, 0.0, 0),
+            make_node(4.0, 0.0, 0),
+            make_node(6.0, 0.0, 3),
+        ];
+        let edge = SharedEdge {
+            id: kurva_lab_core::EdgeId(0),
+            start_node: NodeId(0),
+            end_node: NodeId(3),
+            nodes: vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+            step_lengths: vec![1; 4],
+            right_face: 0,
+            left_face: 1,
+            half_edges: [kurva_lab_core::HalfEdgeId(0), kurva_lab_core::HalfEdgeId(1)],
+            fitted_segments: Vec::new(),
+            is_border: false,
+            is_closed_loop: false,
+            corner_flags: Vec::new(),
+        };
+        let prims = fit_single_edge(&nodes, &edge, &BezierFitterParams::default(), 1.0);
+        assert_eq!(prims.len(), 1);
+        assert!(matches!(prims[0], EdgePrimitive::Line { .. }));
+    }
+
+    #[test]
+    fn adaptive_error_budget_tighter_on_high_contrast_edge() {
+        let edge = SharedEdge {
+            id: kurva_lab_core::EdgeId(0),
+            start_node: NodeId(0),
+            end_node: NodeId(1),
+            nodes: vec![NodeId(0), NodeId(1)],
+            step_lengths: vec![1; 2],
+            right_face: 0,
+            left_face: 1,
+            half_edges: [kurva_lab_core::HalfEdgeId(0), kurva_lab_core::HalfEdgeId(1)],
+            fitted_segments: Vec::new(),
+            is_border: false,
+            is_closed_loop: false,
+            corner_flags: Vec::new(),
+        };
+        let high_contrast = [Color4::new(0, 0, 0, 255), Color4::new(255, 255, 255, 255)];
+        let low_contrast = [Color4::new(128, 128, 128, 255), Color4::new(130, 130, 130, 255)];
+        let s_hi = edge_error_scale(&edge, &high_contrast);
+        let s_lo = edge_error_scale(&edge, &low_contrast);
+        assert!(s_hi < s_lo, "expected s_hi ({s_hi}) < s_lo ({s_lo})");
+        assert!((s_hi - 0.65).abs() < 1e-6);
+        assert!((s_lo - 1.65).abs() < 1e-6);
     }
 }

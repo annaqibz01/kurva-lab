@@ -2,8 +2,9 @@
 
 use kurva_lab_color::{
     DetailLevel, EdgeImage, ImageCategory, ImageClassification, PaletteFinder,
-    classify_image_type_with_ext, classify_palette_mode, compute_image_features, flatten,
-    is_transparent, load_from_bgra, parse_image_type_and_quality, parse_palette_mode,
+    apply_bilateral_oklab_5x5, classify_image_type_with_ext, classify_palette_mode,
+    compute_image_features, flatten, is_transparent, load_from_bgra, parse_image_type_and_quality,
+    parse_palette_mode,
 };
 use kurva_lab_core::{
     Array2, Color4, ExporterSettings, Palette, PresetParams, VectorGraph, VectorImage,
@@ -12,7 +13,7 @@ use kurva_lab_core::{
 use kurva_lab_export::{export_ai, export_dxf, export_eps, export_pdf, export_svg};
 use kurva_lab_geom::{
     BezierFitterParams, ContourSmootherParams, build_vector_graph, fit_contours_ex,
-    fit_graph_edges, materialize_to_vector_image, smooth_contours, smooth_contours_aa,
+    fit_graph_edges_adaptive, materialize_to_vector_image, smooth_contours, smooth_contours_aa,
     smooth_graph, smooth_graph_aa, trace_boundaries_ex,
 };
 use kurva_lab_segment::{
@@ -287,10 +288,19 @@ impl VectorEngine {
         let t_pal = Instant::now();
         let (seg_params, sub_params, smooth_params, bez_params) = self.load_preset(preset_code);
         let _ = run_classify_prng_pass;
+        let use_bilateral = !use_fixed_palette && self.work_img.width().min(self.work_img.height()) > 64;
+        let seg_img_owned;
+        let seg_img = if use_bilateral {
+            seg_img_owned = apply_bilateral_oklab_5x5(&self.work_img, 1.2, 0.035);
+            &seg_img_owned
+        } else {
+            &self.work_img
+        };
+
         self.palette = self.palette_finder.execute(
             use_fixed_palette,
             num_colors,
-            &self.work_img,
+            seg_img,
             &self.edge_image,
             is_aa,
         );
@@ -298,12 +308,12 @@ impl VectorEngine {
 
         let t_pseg = Instant::now();
         let mut pseg = if !use_fixed_palette || is_aa {
-            init_pixel_segmentation_quadtree(&self.work_img, &self.palette, seg_params.lambda_pre)
+            init_pixel_segmentation_quadtree(seg_img, &self.palette, seg_params.lambda_pre)
         } else {
-            init_pixel_segmentation(&self.work_img, &self.palette)
+            init_pixel_segmentation(seg_img, &self.palette)
         };
         if !use_fixed_palette || is_aa {
-            run_over_segmentation(&mut pseg, &self.work_img, &seg_params, is_aa);
+            run_over_segmentation(&mut pseg, seg_img, &seg_params, is_aa);
         }
         if !use_fixed_palette && !pseg.segments.is_empty() {
             self.palette.clear();
@@ -376,7 +386,9 @@ impl VectorEngine {
                 tm.smooth_ms = t_smooth.elapsed().as_secs_f64() * 1000.0;
 
                 let t_bez = Instant::now();
-                fit_graph_edges(&mut graph, &bez_params);
+                let region_colors: Vec<Color4<u8>> =
+                    self.vector_image.regions.iter().map(|r| r.color).collect();
+                fit_graph_edges_adaptive(&mut graph, &bez_params, &region_colors);
                 materialize_to_vector_image(&graph, &mut self.vector_image);
                 tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
 

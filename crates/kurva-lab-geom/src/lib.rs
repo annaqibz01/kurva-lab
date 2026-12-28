@@ -14,7 +14,7 @@ pub use contour_smoother::{
     ContourSmootherParams, dot_gg, find_displacement_potential, is_probably_punctured_node,
     node_displacement_sq, smooth_contours, smooth_contours_aa,
 };
-pub use edge_fitter::fit_graph_edges;
+pub use edge_fitter::{fit_graph_edges, fit_graph_edges_adaptive};
 pub use edge_smoother::{smooth_graph, smooth_graph_aa};
 pub use exact_gm::ExactGmEngine;
 pub use graph_builder::{

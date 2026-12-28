@@ -165,14 +165,42 @@ fn write_curve_refs(vi: &VectorImage, refs: &[CurveReference], reverse: bool, ou
     }
 }
 
+#[inline]
+fn point_to_line_dist_sq(p: Vec2<f64>, a: Vec2<f64>, b: Vec2<f64>) -> f64 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq <= 1e-18 {
+        let ex = p.x - a.x;
+        let ey = p.y - a.y;
+        ex * ex + ey * ey
+    } else {
+        let cross = (p.x - a.x) * dy - (p.y - a.y) * dx;
+        (cross * cross) / len_sq
+    }
+}
+
 fn write_line(out: &mut String, p0: Vec2<f64>, p1: Vec2<f64>, move_to: bool) {
     if move_to {
         let _ = write!(out, " M {:.2} {:.2}", p0.x, p0.y);
     }
-    let _ = write!(out, " L {:.2} {:.2}", p1.x, p1.y);
+    if (p1.y - p0.y).abs() < 0.005 {
+        let _ = write!(out, " H {:.2}", p1.x);
+    } else if (p1.x - p0.x).abs() < 0.005 {
+        let _ = write!(out, " V {:.2}", p1.y);
+    } else {
+        let _ = write!(out, " L {:.2} {:.2}", p1.x, p1.y);
+    }
 }
 
 fn write_curve(out: &mut String, cp: &[Vec2<f64>; 4], move_to: bool) {
+    const COLLINEAR_TOL_SQ: f64 = 0.02 * 0.02;
+    if point_to_line_dist_sq(cp[1], cp[0], cp[3]) <= COLLINEAR_TOL_SQ
+        && point_to_line_dist_sq(cp[2], cp[0], cp[3]) <= COLLINEAR_TOL_SQ
+    {
+        write_line(out, cp[0], cp[3], move_to);
+        return;
+    }
     if move_to {
         let _ = write!(out, " M {:.2} {:.2}", cp[0].x, cp[0].y);
     }
@@ -231,5 +259,24 @@ mod tests {
             format_stroke_attrs("ff0000", &settings, 16, 16),
             " stroke=\"#ff0000\" stroke-width=\"0.500\""
         );
+    }
+
+    #[test]
+    fn mixed_line_and_collinear_cubic_demotion() {
+        let mut s = String::new();
+        write_line(&mut s, Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), true);
+        write_line(&mut s, Vec2::new(10.0, 0.0), Vec2::new(10.0, 5.0), false);
+        write_line(&mut s, Vec2::new(10.0, 5.0), Vec2::new(2.0, 1.0), false);
+        assert_eq!(s, " M 0.00 0.00 H 10.00 V 5.00 L 2.00 1.00");
+
+        let mut sc = String::new();
+        let cp = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(3.0, 0.01),
+            Vec2::new(6.0, -0.01),
+            Vec2::new(9.0, 0.0),
+        ];
+        write_curve(&mut sc, &cp, true);
+        assert_eq!(sc, " M 0.00 0.00 H 9.00");
     }
 }
