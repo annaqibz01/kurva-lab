@@ -3,7 +3,10 @@
 pub mod bezier_fitter;
 pub mod boundary_tracer;
 pub mod contour_smoother;
+pub mod edge_fitter;
+pub mod edge_smoother;
 pub mod exact_gm;
+pub mod graph_builder;
 
 pub use bezier_fitter::{BezierFitterParams, fit_contours, fit_contours_ex};
 pub use boundary_tracer::{trace_boundaries, trace_boundaries_ex};
@@ -11,7 +14,13 @@ pub use contour_smoother::{
     ContourSmootherParams, dot_gg, find_displacement_potential, is_probably_punctured_node,
     node_displacement_sq, smooth_contours, smooth_contours_aa,
 };
+pub use edge_fitter::fit_graph_edges;
+pub use edge_smoother::{smooth_graph, smooth_graph_aa};
 pub use exact_gm::ExactGmEngine;
+pub use graph_builder::{
+    build_vector_graph, materialize_to_vector_image, split_graph_at_corners,
+    sync_nodes_to_vector_image,
+};
 
 #[cfg(test)]
 mod tests {

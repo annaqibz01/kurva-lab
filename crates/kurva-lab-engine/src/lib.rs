@@ -6,13 +6,14 @@ use kurva_lab_color::{
     is_transparent, load_from_bgra, parse_image_type_and_quality, parse_palette_mode,
 };
 use kurva_lab_core::{
-    Array2, Color4, ExporterSettings, Palette, PresetParams, VectorImage, VmVectorizationSettings,
-    reset_my_prng_vm,
+    Array2, Color4, ExporterSettings, Palette, PresetParams, VectorGraph, VectorImage,
+    VmVectorizationSettings, reset_my_prng_vm,
 };
 use kurva_lab_export::{export_ai, export_dxf, export_eps, export_pdf, export_svg};
 use kurva_lab_geom::{
-    BezierFitterParams, ContourSmootherParams, fit_contours_ex, smooth_contours,
-    smooth_contours_aa, trace_boundaries_ex,
+    BezierFitterParams, ContourSmootherParams, build_vector_graph, fit_contours_ex,
+    fit_graph_edges, materialize_to_vector_image, smooth_contours, smooth_contours_aa,
+    smooth_graph, smooth_graph_aa, trace_boundaries_ex,
 };
 use kurva_lab_segment::{
     PixelSegmenterParams, SubPixelSegmenterParams, init_pixel_segmentation,
@@ -20,6 +21,15 @@ use kurva_lab_segment::{
 };
 
 use std::time::Instant;
+
+/// Selects between the frozen `v1.1` parity pipeline and the `v2` explicit
+/// shared-boundary [`VectorGraph`] pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EngineMode {
+    #[default]
+    LegacyV1_1,
+    VectorGraphV2,
+}
 
 /// Per-stage wall-clock timings in milliseconds for profiling pipeline bottlenecks.
 #[derive(Debug, Clone, Copy, Default)]
@@ -30,6 +40,7 @@ pub struct StageTimings {
     pub pixel_seg_ms: f64,
     pub subpixel_seg_ms: f64,
     pub trace_ms: f64,
+    pub graph_build_ms: f64,
     pub smooth_ms: f64,
     pub bezier_fit_ms: f64,
     pub total_ms: f64,
@@ -38,13 +49,14 @@ pub struct StageTimings {
 impl StageTimings {
     pub fn format_line(&self) -> String {
         format!(
-            "classify={:.2}ms edge={:.2}ms palette={:.2}ms pseg={:.2}ms subpixel={:.2}ms trace={:.2}ms smooth={:.2}ms bezier={:.2}ms total={:.2}ms",
+            "classify={:.2}ms edge={:.2}ms palette={:.2}ms pseg={:.2}ms subpixel={:.2}ms trace={:.2}ms graph={:.2}ms smooth={:.2}ms bezier={:.2}ms total={:.2}ms",
             self.classify_ms,
             self.edge_ms,
             self.palette_ms,
             self.pixel_seg_ms,
             self.subpixel_seg_ms,
             self.trace_ms,
+            self.graph_build_ms,
             self.smooth_ms,
             self.bezier_fit_ms,
             self.total_ms
@@ -60,6 +72,8 @@ pub struct VectorEngine {
     pub palette: Palette,
     pub palette_finder: PaletteFinder,
     pub vector_image: VectorImage,
+    pub vector_graph: Option<VectorGraph>,
+    pub engine_mode: EngineMode,
     pub settings: VmVectorizationSettings,
     pub exporter_settings: ExporterSettings,
 }
@@ -319,24 +333,56 @@ impl VectorEngine {
         self.vector_image = trace_boundaries_ex(&pseg, is_aa);
         tm.trace_ms = t_trace.elapsed().as_secs_f64() * 1000.0;
 
-        let t_smooth = Instant::now();
-        if is_aa {
-            smooth_contours_aa(
-                &mut self.vector_image,
-                &seg_px,
-                &smooth_params,
-                &self.work_img,
-                &pseg.seg_map,
-                &self.palette,
-            );
-        } else {
-            smooth_contours(&mut self.vector_image, &seg_px, &smooth_params);
-        }
-        tm.smooth_ms = t_smooth.elapsed().as_secs_f64() * 1000.0;
+        match self.engine_mode {
+            EngineMode::LegacyV1_1 => {
+                self.vector_graph = None;
+                let t_smooth = Instant::now();
+                if is_aa {
+                    smooth_contours_aa(
+                        &mut self.vector_image,
+                        &seg_px,
+                        &smooth_params,
+                        &self.work_img,
+                        &pseg.seg_map,
+                        &self.palette,
+                    );
+                } else {
+                    smooth_contours(&mut self.vector_image, &seg_px, &smooth_params);
+                }
+                tm.smooth_ms = t_smooth.elapsed().as_secs_f64() * 1000.0;
 
-        let t_bez = Instant::now();
-        fit_contours_ex(&mut self.vector_image, &bez_params);
-        tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
+                let t_bez = Instant::now();
+                fit_contours_ex(&mut self.vector_image, &bez_params);
+                tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
+            }
+            EngineMode::VectorGraphV2 => {
+                let t_graph = Instant::now();
+                let mut graph = build_vector_graph(&self.vector_image, &seg_px);
+                tm.graph_build_ms = t_graph.elapsed().as_secs_f64() * 1000.0;
+
+                let t_smooth = Instant::now();
+                if is_aa {
+                    smooth_graph_aa(
+                        &mut graph,
+                        &mut self.vector_image,
+                        &smooth_params,
+                        &self.work_img,
+                        &pseg.seg_map,
+                        &self.palette,
+                    );
+                } else {
+                    smooth_graph(&mut graph, &mut self.vector_image, &smooth_params);
+                }
+                tm.smooth_ms = t_smooth.elapsed().as_secs_f64() * 1000.0;
+
+                let t_bez = Instant::now();
+                fit_graph_edges(&mut graph, &bez_params);
+                materialize_to_vector_image(&graph, &mut self.vector_image);
+                tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
+
+                self.vector_graph = Some(graph);
+            }
+        }
 
         self.exporter_settings
             .set_num_vector_shapes(self.vector_image.regions.len());
