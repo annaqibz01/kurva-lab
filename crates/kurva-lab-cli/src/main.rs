@@ -105,7 +105,7 @@ fn run_parity_check() {
     let mut total = 0usize;
 
     // 1-6: logo_sharp variants (SVG, stroked SVG, EPS, abbr EPS, AI, PDF raw CRLF)
-    if let Some(mut eng) = run_engine(ref_root, "logo_sharp.bgra", false, 0, false, false) {
+    if let Some(mut eng) = run_engine(ref_root, "logo_sharp.bgra", true, 4, false, false) {
         let out_dir = ref_root.join("out");
 
         // sharp_all.svg
@@ -224,9 +224,12 @@ fn run_parity_check() {
         );
     }
 
-    // 10: aa.svg
-    if let Some(eng) = run_engine(ref_root, "logo_aa.bgra", false, 0, true, false) {
+    // 10: aa.svg (classify pre-pass -> EP_LOGO_MED_AA code 4)
+    if let Some((w, h, bgra)) = read_bgra_with_header(&ref_root.join("inputs/logo_aa.bgra")) {
         total += 1;
+        let mut eng = VectorEngine::default();
+        eng.load_bgra(&bgra, w, h);
+        eng.run_pipeline_with_preset(true, 3, true, 4, true);
         let exp = strip_cr(&fs::read(ref_root.join("out/aa.svg")).unwrap());
         check_case(
             "aa.svg",
@@ -236,9 +239,12 @@ fn run_parity_check() {
         );
     }
 
-    // 11: photo_grad.svg
-    if let Some(eng) = run_engine(ref_root, "photo_grad.bgra", false, 0, true, false) {
+    // 11: photo_grad.svg (classify pre-pass -> EP_PHOTO_MED code 7)
+    if let Some((w, h, bgra)) = read_bgra_with_header(&ref_root.join("inputs/photo_grad.bgra")) {
         total += 1;
+        let mut eng = VectorEngine::default();
+        eng.load_bgra(&bgra, w, h);
+        eng.run_pipeline_with_preset(false, 0, false, 7, true);
         let exp = strip_cr(&fs::read(ref_root.join("out/photo_grad.svg")).unwrap());
         check_case(
             "photo_grad.svg",

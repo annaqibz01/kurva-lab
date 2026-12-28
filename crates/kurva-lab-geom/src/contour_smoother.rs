@@ -732,23 +732,47 @@ fn run_cg_phase(
         g_old_sq += grad[i] * grad[i];
     }
     let mut track_pot = cur_pot;
+    let mut cg_iter = 0i32;
+    let mut blind_avg_step = 0.0_f64;
 
     for iter in 0..opt.cg_max_iter.max(0) {
         let best_pot = track_pot;
-        if opt.cg_line_search_type != 3 && opt.cg_line_search_type != 4 {
-            cur_pot = quad_line_search(
-                vi,
-                seg_px,
-                params,
-                phase,
-                opt,
-                state,
-                dir,
-                &mut backup,
-                cur_pot,
-                &mut eps,
-                gm_ctx.as_deref_mut(),
-            );
+        match opt.cg_line_search_type {
+            5 => {
+                cur_pot = blind_seeing_line_search(
+                    vi,
+                    seg_px,
+                    params,
+                    phase,
+                    opt,
+                    state,
+                    dir,
+                    &mut backup,
+                    cur_pot,
+                    &mut eps,
+                    iter,
+                    &mut cg_iter,
+                    &mut blind_avg_step,
+                    gm_ctx.as_deref_mut(),
+                );
+            }
+            3 | 4 => {}
+            _ => {
+                let (_, pot) = quad_line_search(
+                    vi,
+                    seg_px,
+                    params,
+                    phase,
+                    opt,
+                    state,
+                    dir,
+                    &mut backup,
+                    cur_pot,
+                    &mut eps,
+                    gm_ctx.as_deref_mut(),
+                );
+                cur_pot = pot;
+            }
         }
 
         let delta = best_pot - cur_pot;
@@ -789,6 +813,65 @@ fn run_cg_phase(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn blind_seeing_line_search(
+    vi: &mut VectorImage,
+    seg_px: &[usize],
+    params: &ContourSmootherParams,
+    phase: usize,
+    opt: &OptimizerSettings,
+    state: &mut [f64],
+    dir: &[f64],
+    backup: &mut [f64],
+    mut cur_pot: f64,
+    eps: &mut f64,
+    iter: i32,
+    cg_iter: &mut i32,
+    blind_avg_step: &mut f64,
+    mut gm_ctx: Option<&mut GmContext<'_>>,
+) -> f64 {
+    let cycle = (opt.cg_num_blind_steps + opt.cg_num_seeing_steps).max(1);
+    let pos = *cg_iter % cycle;
+    let f_old = cur_pot;
+    let max_dir = dir.iter().map(|d| d.abs()).fold(0.0_f64, f64::max);
+    if max_dir <= 1e-18 {
+        return cur_pot;
+    }
+    if pos >= opt.cg_num_seeing_steps && iter > 0 {
+        backup.copy_from_slice(state);
+        let mut h = *blind_avg_step;
+        if opt.cg_max_step_size > 0.0 {
+            let cap = opt.cg_max_step_size / max_dir;
+            h = h.clamp(-cap, cap);
+        }
+        let step = 0.8 * h;
+        for i in 0..state.len() {
+            state[i] += step * dir[i];
+        }
+        sync_state_to_nodes(vi, state);
+        cur_pot = find_potential(vi, seg_px, params, phase, gm_ctx.as_deref_mut());
+        if cur_pot <= f_old {
+            *cg_iter += 1;
+            return cur_pot;
+        }
+        state.copy_from_slice(backup);
+        sync_state_to_nodes(vi, state);
+        cur_pot = f_old;
+        *cg_iter = 0;
+    }
+    let (prev_step, new_pot) = quad_line_search(
+        vi, seg_px, params, phase, opt, state, dir, backup, cur_pot, eps, gm_ctx,
+    );
+    if iter == 0 {
+        *blind_avg_step = prev_step;
+    } else {
+        let alpha = opt.cg_blind_blend_latest;
+        *blind_avg_step = (1.0 - alpha) * *blind_avg_step + alpha * prev_step;
+    }
+    *cg_iter += 1;
+    new_pot
+}
+
+#[allow(clippy::too_many_arguments)]
 fn quad_line_search(
     vi: &mut VectorImage,
     seg_px: &[usize],
@@ -801,11 +884,11 @@ fn quad_line_search(
     mut cur_pot: f64,
     eps: &mut f64,
     mut gm_ctx: Option<&mut GmContext<'_>>,
-) -> f64 {
+) -> (f64, f64) {
     let saved_h = *eps;
     let max_dir = dir.iter().map(|d| d.abs()).fold(0.0_f64, f64::max);
     if max_dir <= 1e-18 {
-        return cur_pot;
+        return (0.0, cur_pot);
     }
     if opt.cg_max_step_size > 0.0 && *eps * max_dir > opt.cg_max_step_size {
         *eps = opt.cg_max_step_size / max_dir;
@@ -879,7 +962,7 @@ fn quad_line_search(
     } else {
         *eps = saved_h;
     }
-    cur_pot
+    (total_step, cur_pot)
 }
 
 fn puncture_corners(vi: &mut VectorImage) {

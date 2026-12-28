@@ -8,6 +8,7 @@ use kurva_lab_core::{
 #[derive(Debug, Clone)]
 pub struct PixelSegmenterParams {
     pub max_iterations: usize,
+    pub lambda_pre: f64,
     pub lambda_initial: f64,
     pub lambda_final: f64,
     pub min_num_pixels: usize,
@@ -22,6 +23,7 @@ impl Default for PixelSegmenterParams {
     fn default() -> Self {
         Self {
             max_iterations: 10,
+            lambda_pre: 0.001,
             lambda_initial: 0.001,
             lambda_final: 0.05,
             min_num_pixels: 4,
@@ -49,6 +51,130 @@ pub fn init_pixel_segmentation(img: &Array2<Color4<u8>>, pal: &Palette) -> Pixel
     for k in 0..(w * h) {
         let (idx, _) = pal.find_closest_color_index(img.data()[k].to_f32());
         seg.seg_map.map.data_mut()[k] = idx as i32;
+    }
+    relabel_connected_components(&mut seg, img);
+    seg
+}
+
+/// Exact `QuadTree::preSegmentBlock` initializer matching `vm_controller.cpp:380-447`.
+pub fn init_pixel_segmentation_quadtree(
+    img: &Array2<Color4<u8>>,
+    pal: &Palette,
+    lambda_pre: f64,
+) -> PixelSegmentation {
+    let w = img.width();
+    let h = img.height();
+    let mut seg = PixelSegmentation::default();
+    seg.seg_map.set_size(w, h);
+    seg.seg_map.fill(-1);
+    seg.palette = pal.clone();
+    if w == 0 || h == 0 {
+        return seg;
+    }
+
+    let var_thresh = (lambda_pre as f32) as f64;
+    let mut next_id = (w * h) as i32;
+
+    fn set_id(map: &mut [i32], w: usize, h: usize, x0: i32, y0: i32, sz: i32, next_id: &mut i32) {
+        for y in y0..(y0 + sz) {
+            for x in x0..(x0 + sz) {
+                if x >= 0 && x < w as i32 && y >= 0 && y < h as i32 {
+                    map[x as usize + y as usize * w] = *next_id;
+                }
+            }
+        }
+        *next_id += 1;
+    }
+
+    fn compute_var(
+        img: &Array2<Color4<u8>>,
+        map: &mut [i32],
+        next_id: &mut i32,
+        var_thresh: f64,
+        x0: i32,
+        y0: i32,
+        sz: i32,
+        is_root: bool,
+    ) -> ([f64; 4], [f64; 4], usize, f64) {
+        let w = img.width() as i32;
+        let h = img.height() as i32;
+        if x0 < 0 || x0 >= w || y0 < 0 || y0 >= h {
+            return ([0.0; 4], [0.0; 4], 0, 0.0);
+        }
+        if sz == 1 {
+            let p = *img.get(x0 as usize, y0 as usize);
+            let mut s = [0.0_f64; 4];
+            let mut s2 = [0.0_f64; 4];
+            for c in 0..4 {
+                let v = p.d[c] as f64 * 0.003_921_568_627_450_98;
+                s[c] = v;
+                s2[c] = v * v;
+            }
+            return (s, s2, 1, 0.0);
+        }
+        let half = sz / 2;
+        let cx = [x0, x0 + half, x0, x0 + half];
+        let cy = [y0, y0, y0 + half, y0 + half];
+        let mut s = [0.0_f64; 4];
+        let mut s2 = [0.0_f64; 4];
+        let mut cnt = 0usize;
+        let mut child_var = [0.0_f64; 4];
+        for q in 0..4 {
+            let (cs, cs2, cc, cv) =
+                compute_var(img, map, next_id, var_thresh, cx[q], cy[q], half, false);
+            for c in 0..4 {
+                s[c] += cs[c];
+                s2[c] += cs2[c];
+            }
+            cnt += cc;
+            child_var[q] = cv;
+        }
+        let var = if cnt == 0 {
+            0.0
+        } else {
+            let fc = cnt as f64;
+            ((s2[0] + s2[1] + s2[2] + s2[3])
+                - (s[3] * s[3] + s[1] * s[1] + s[0] * s[0] + s[2] * s[2]) / fc)
+                / fc
+        };
+        if var <= var_thresh {
+            if is_root {
+                set_id(map, w as usize, h as usize, x0, y0, sz, next_id);
+            }
+        } else {
+            for q in 0..4 {
+                if child_var[q] <= var_thresh {
+                    set_id(map, w as usize, h as usize, cx[q], cy[q], half, next_id);
+                }
+            }
+        }
+        (s, s2, cnt, var)
+    }
+
+    let map = seg.seg_map.map.data_mut();
+    let mut by = 0usize;
+    while by < h {
+        let mut bx = 0usize;
+        while bx < w {
+            let _ = compute_var(
+                img,
+                map,
+                &mut next_id,
+                var_thresh,
+                bx as i32,
+                by as i32,
+                16,
+                true,
+            );
+            bx += 16;
+        }
+        by += 16;
+    }
+    // Assign any remaining `-1` pixels to unique ids (`initializeFromPixelMap`).
+    for (k, v) in map.iter_mut().enumerate() {
+        if *v < 0 {
+            *v = k as i32;
+        }
     }
     relabel_connected_components(&mut seg, img);
     seg
