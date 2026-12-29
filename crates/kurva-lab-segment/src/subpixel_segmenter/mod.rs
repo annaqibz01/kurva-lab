@@ -11,6 +11,7 @@ mod beaches;
 mod costs;
 mod merge;
 mod shadow;
+mod shadow_v2;
 mod state;
 
 #[cfg(test)]
@@ -37,6 +38,8 @@ pub struct SubPixelSegmenterParams {
     pub self_weight_eps: f64,
     pub self_weight_penalty_low: f64,
     pub self_weight_penalty_high: f64,
+    /// When `true`, uses clean-room `clean_v2` M3 halo collinearity rule instead of legacy tree.
+    pub use_clean_v2_shadow: bool,
 }
 
 impl Default for SubPixelSegmenterParams {
@@ -50,6 +53,7 @@ impl Default for SubPixelSegmenterParams {
             self_weight_eps: 0.1,
             self_weight_penalty_low: 0.01,
             self_weight_penalty_high: 1.0,
+            use_clean_v2_shadow: false,
         }
     }
 }
@@ -111,12 +115,20 @@ pub fn run_subpixel_segmentation(
                 })
                 .collect();
             st.rebuild_subpixel_segments(img, pal, false, true);
-            st.flag_shadow_segments();
+            if params.use_clean_v2_shadow {
+                st.flag_shadow_segments_v2();
+            } else {
+                st.flag_shadow_segments();
+            }
             st.split_and_merge_flagged(img, pal);
         }
         st.snap_colors_to_palette(pal, 0);
     } else if seg_flag_0c {
-        st.flag_shadow_segments();
+        if params.use_clean_v2_shadow {
+            st.flag_shadow_segments_v2();
+        } else {
+            st.flag_shadow_segments();
+        }
         st.split_and_merge_flagged(img, pal);
     }
     st.flatten_to(pseg, pal);

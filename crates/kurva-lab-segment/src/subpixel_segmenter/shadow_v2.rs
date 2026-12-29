@@ -116,12 +116,11 @@ pub fn is_halo_segment_v2(f: &ShadowFeaturesV2) -> bool {
     min_resid <= 0.030 && rel_resid <= 0.16
 }
 
+type NeighborContacts = Vec<(usize, u32)>;
+
 impl ExactSubPixelState {
-    fn gather_weighted_neighbors(
-        &self,
-        n_seg: usize,
-    ) -> (Vec<Vec<(usize, u32)>>, Vec<[usize; 4]>) {
-        let mut contacts: Vec<Vec<(usize, u32)>> = vec![Vec::new(); n_seg];
+    fn gather_weighted_neighbors(&self, n_seg: usize) -> (Vec<NeighborContacts>, Vec<[usize; 4]>) {
+        let mut contacts: Vec<NeighborContacts> = vec![Vec::new(); n_seg];
         // [min_x, max_x, min_y, max_y]
         let mut bbox = vec![[self.w, 0, self.h, 0]; n_seg];
         for y in 0..self.h {
@@ -173,7 +172,10 @@ impl ExactSubPixelState {
         let bnd_len = s.boundary_pixels.len().max(1) as f64;
 
         let (bw, bh) = if bbox[1] >= bbox[0] && bbox[3] >= bbox[2] {
-            ((bbox[1] - bbox[0] + 1) as f64, (bbox[3] - bbox[2] + 1) as f64)
+            (
+                (bbox[1] - bbox[0] + 1) as f64,
+                (bbox[3] - bbox[2] + 1) as f64,
+            )
         } else {
             (1.0, 1.0)
         };

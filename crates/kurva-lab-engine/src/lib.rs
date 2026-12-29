@@ -152,6 +152,7 @@ impl VectorEngine {
                 .get_f64("SubPixelSegmentation::self_weight_penalty_low", 0.01),
             self_weight_penalty_high: p
                 .get_f64("SubPixelSegmentation::self_weight_penalty_high", 1.0),
+            use_clean_v2_shadow: false,
         };
         let smooth = ContourSmootherParams::from_preset(&p);
         let bez = BezierFitterParams {
@@ -443,7 +444,8 @@ impl VectorEngine {
         tm.edge_ms = t_edge.elapsed().as_secs_f64() * 1000.0;
 
         let t_pal = Instant::now();
-        let (seg_params, sub_params, smooth_params, bez_params) = self.load_preset(preset_code);
+        let (seg_params, mut sub_params, smooth_params, bez_params) = self.load_preset(preset_code);
+        sub_params.use_clean_v2_shadow = self.engine_mode == EngineMode::VectorGraphV2;
         let _ = run_classify_prng_pass;
         // Clean digital logos (σ_n < 0.2 * Oklab JND) skip bilateral denoising to preserve crisp corners.
         const CLEAN_NOISE_SKIP_SIGMA: f32 = 0.004;
