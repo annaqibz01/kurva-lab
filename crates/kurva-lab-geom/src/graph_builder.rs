@@ -118,11 +118,7 @@ struct ExtractedChain {
     touches_outside: bool,
 }
 
-fn extract_region_chains(
-    vi: &VectorImage,
-    r: usize,
-    is_split: &[bool],
-) -> Vec<ExtractedChain> {
+fn extract_region_chains(vi: &VectorImage, r: usize, is_split: &[bool]) -> Vec<ExtractedChain> {
     let reg = &vi.regions[r];
     let n = reg.node_indices.len();
     if n < 3 {

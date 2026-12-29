@@ -86,7 +86,11 @@ fn seed_centers_kmeans_pp(
             if d2 < *slot {
                 *slot = d2;
             }
-            let w = if is_aa { weights[idx].max(0.0) } else { 1.0_f32 };
+            let w = if is_aa {
+                weights[idx].max(0.0)
+            } else {
+                1.0_f32
+            };
             let score = *slot * w;
             if score > best_score {
                 best_score = score;
@@ -429,8 +433,15 @@ impl PaletteFinder {
             // Post-v1.1 fast path: compute only the requested fixed palette directly.
             let (px, weights) = preconvert_pixels_and_weights(img, edge, is_aa);
             let seed = 0x9E37_79B9_7F4A_7C15 ^ (fixed_num_colors as u64);
-            let (custom, _) =
-                self.run_kmeans_preconverted(fixed_num_colors, img, &px, &weights, is_aa, false, seed);
+            let (custom, _) = self.run_kmeans_preconverted(
+                fixed_num_colors,
+                img,
+                &px,
+                &weights,
+                is_aa,
+                false,
+                seed,
+            );
             self.best_num_colors = fixed_num_colors;
             custom
         } else {
@@ -608,7 +619,8 @@ mod tests {
                 px.push(bg2);
             }
         }
-        let centers = seed_centers_kmeans_pp(2, &px, &[], false, &[Color4::new(240, 240, 240, 255)]);
+        let centers =
+            seed_centers_kmeans_pp(2, &px, &[], false, &[Color4::new(240, 240, 240, 255)]);
         assert_eq!(centers.len(), 2);
         assert!(
             oklab::oklaba_dist_sq_f32(centers[1], accent) < 1e-6,

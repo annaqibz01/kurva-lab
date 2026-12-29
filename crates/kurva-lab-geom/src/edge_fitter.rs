@@ -188,8 +188,10 @@ fn edge_error_scale(edge: &SharedEdge, region_colors: &[Color4<u8>]) -> f64 {
     if lf < 0 || rf < 0 {
         return 0.65;
     }
-    let (Some(&cl), Some(&cr)) = (region_colors.get(lf as usize), region_colors.get(rf as usize))
-    else {
+    let (Some(&cl), Some(&cr)) = (
+        region_colors.get(lf as usize),
+        region_colors.get(rf as usize),
+    ) else {
         return 1.0;
     };
     let a = oklab::bgra_u8_to_oklaba_f32(cl);
@@ -361,12 +363,12 @@ mod tests {
     fn shared_edge_fitted_once_shares_bit_identical_curve() {
         // Two regions sharing a curved 6-node interior boundary.
         let mut nodes = vec![
-            make_node(0.0, 0.0, 3),  // 0
-            make_node(4.0, 0.0, 3),  // 1
-            make_node(8.0, 0.0, 3),  // 2
-            make_node(0.0, 5.0, 3),  // 3
-            make_node(4.0, 5.0, 3),  // 4
-            make_node(8.0, 5.0, 3),  // 5
+            make_node(0.0, 0.0, 3), // 0
+            make_node(4.0, 0.0, 3), // 1
+            make_node(8.0, 0.0, 3), // 2
+            make_node(0.0, 5.0, 3), // 3
+            make_node(4.0, 5.0, 3), // 4
+            make_node(8.0, 5.0, 3), // 5
         ];
         // Interior curved chain nodes 6..=9
         nodes.push(make_node(4.6, 1.0, 0)); // 6
@@ -479,7 +481,10 @@ mod tests {
             corner_flags: Vec::new(),
         };
         let high_contrast = [Color4::new(0, 0, 0, 255), Color4::new(255, 255, 255, 255)];
-        let low_contrast = [Color4::new(128, 128, 128, 255), Color4::new(130, 130, 130, 255)];
+        let low_contrast = [
+            Color4::new(128, 128, 128, 255),
+            Color4::new(130, 130, 130, 255),
+        ];
         let s_hi = edge_error_scale(&edge, &high_contrast);
         let s_lo = edge_error_scale(&edge, &low_contrast);
         assert!(s_hi < s_lo, "expected s_hi ({s_hi}) < s_lo ({s_lo})");

@@ -147,16 +147,7 @@ pub fn init_pixel_segmentation_quadtree(
         let mut child_var = [0.0_f64; 4];
         for q in 0..4 {
             let (cs, cs2, cc, cv) = compute_var(
-                colors,
-                w,
-                h,
-                map,
-                next_id,
-                var_thresh,
-                cx[q],
-                cy[q],
-                half,
-                false,
+                colors, w, h, map, next_id, var_thresh, cx[q], cy[q], half, false,
             );
             for c in 0..4 {
                 s[c] += cs[c];
@@ -685,19 +676,21 @@ fn run_rag_merge(st: &mut ExactSegState, lam_fin: f32, min_px: usize, spw: f32, 
         if edge.cost >= lam_fin {
             break;
         }
-        if !alive[edge.u]
-            || !alive[edge.v]
-            || ver[edge.u] != edge.vu
-            || ver[edge.v] != edge.vv
-        {
+        if !alive[edge.u] || !alive[edge.v] || ver[edge.u] != edge.vu || ver[edge.v] != edge.vv {
             continue;
         }
         let keep = absorb(st, &mut adj, &mut alive, &mut ver, edge.u, edge.v);
         let v_keep = ver[keep];
         for &nb in &adj[keep] {
             if alive[nb] {
-                let cost =
-                    compute_merge_metric(st.cnt[keep], st.sum[keep], st.cnt[nb], st.sum[nb], spw, spp);
+                let cost = compute_merge_metric(
+                    st.cnt[keep],
+                    st.sum[keep],
+                    st.cnt[nb],
+                    st.sum[nb],
+                    spw,
+                    spp,
+                );
                 if cost.is_finite() && cost < lam_fin {
                     let (u, v, vu, vv) = if keep < nb {
                         (keep, nb, v_keep, ver[nb])
@@ -717,8 +710,9 @@ fn run_rag_merge(st: &mut ExactSegState, lam_fin: f32, min_px: usize, spw: f32, 
             if is_alive && st.cnt[u] < min_px {
                 for &v in &adj[u] {
                     if alive[v] {
-                        let cost =
-                            compute_merge_metric(st.cnt[u], st.sum[u], st.cnt[v], st.sum[v], spw, spp);
+                        let cost = compute_merge_metric(
+                            st.cnt[u], st.sum[u], st.cnt[v], st.sum[v], spw, spp,
+                        );
                         if cost.is_finite() {
                             let (lo, hi, vlo, vhi) = if u < v {
                                 (u, v, ver[u], ver[v])
@@ -738,10 +732,7 @@ fn run_rag_merge(st: &mut ExactSegState, lam_fin: f32, min_px: usize, spw: f32, 
             }
         }
         while let Some(edge) = specks.pop() {
-            if !alive[edge.u]
-                || !alive[edge.v]
-                || ver[edge.u] != edge.vu
-                || ver[edge.v] != edge.vv
+            if !alive[edge.u] || !alive[edge.v] || ver[edge.u] != edge.vu || ver[edge.v] != edge.vv
             {
                 continue;
             }

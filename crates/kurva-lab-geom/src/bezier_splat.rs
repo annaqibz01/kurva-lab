@@ -195,7 +195,12 @@ fn lerp_pt(a: Vec2<f64>, b: Vec2<f64>, t: f64) -> Vec2<f64> {
 #[inline]
 fn make_line_cubic(p0: Vec2<f64>, p3: Vec2<f64>) -> CubicBezier2 {
     let mut c = CubicBezier2 {
-        cp: [p0, lerp_pt(p0, p3, 1.0 / 3.0), lerp_pt(p0, p3, 2.0 / 3.0), p3],
+        cp: [
+            p0,
+            lerp_pt(p0, p3, 1.0 / 3.0),
+            lerp_pt(p0, p3, 2.0 / 3.0),
+            p3,
+        ],
         ..CubicBezier2::default()
     };
     c.get_coefficients();
@@ -700,7 +705,15 @@ fn run_lm_5x5_on_band(
     let mut cur_tau = init_tau.clamp(params.min_tau, params.max_tau);
     let m = (approx_control_poly_len(&cur_cp).ceil() as usize).clamp(8, 32);
 
-    project_band_to_cubic(&cur_cp, m, band_px, band_py, params.band_radius, true, scratch);
+    project_band_to_cubic(
+        &cur_cp,
+        m,
+        band_px,
+        band_py,
+        params.band_radius,
+        true,
+        scratch,
+    );
     let mut eq = simd::splat_accum_5x5(
         &scratch.sd,
         &scratch.w_ang,
@@ -721,7 +734,9 @@ fn run_lm_5x5_on_band(
         &scratch.t_star,
         (1.0 / cur_tau) as f32,
     );
-    eval_reg_and_add(&mut eq, &cur_cp, cp1_0, cp2_0, cur_tau, init_tau, params, true);
+    eval_reg_and_add(
+        &mut eq, &cur_cp, cp1_0, cp2_0, cur_tau, init_tau, params, true,
+    );
     let init_total_e = eq.energy;
     let mut cur_total_e = init_total_e;
     let mut mu = 1e-3_f64;
@@ -814,7 +829,15 @@ fn run_lm_5x5_on_band(
             break;
         }
 
-        project_band_to_cubic(&cur_cp, m, band_px, band_py, params.band_radius, false, scratch);
+        project_band_to_cubic(
+            &cur_cp,
+            m,
+            band_px,
+            band_py,
+            params.band_radius,
+            false,
+            scratch,
+        );
         eq = simd::splat_accum_5x5(
             &scratch.sd,
             &scratch.w_ang,
@@ -827,13 +850,23 @@ fn run_lm_5x5_on_band(
             (1.0 / cur_tau) as f32,
             true,
         );
-        eval_reg_and_add(&mut eq, &cur_cp, cp1_0, cp2_0, cur_tau, init_tau, params, true);
+        eval_reg_and_add(
+            &mut eq, &cur_cp, cp1_0, cp2_0, cur_tau, init_tau, params, true,
+        );
     }
 
     let improved = cur_total_e < init_total_e - 1e-6;
     let out_cp = if improved { cur_cp } else { init_cp };
     let out_tau = if improved { cur_tau } else { init_tau };
-    project_band_to_cubic(&out_cp, m, band_px, band_py, params.band_radius, true, scratch);
+    project_band_to_cubic(
+        &out_cp,
+        m,
+        band_px,
+        band_py,
+        params.band_radius,
+        true,
+        scratch,
+    );
     let (final_data_mse, _, worst_t) = compute_data_stats(
         band_t_tgt,
         band_wt,
@@ -1182,15 +1215,7 @@ fn process_edge_pass(
                             let stt = std::mem::take(&mut scratch.sub_t_tgt);
                             let swt = std::mem::take(&mut scratch.sub_wt);
                             let sub_lm = run_lm_5x5_on_band(
-                                sub_cp,
-                                lm.tau,
-                                4,
-                                &spx,
-                                &spy,
-                                &stt,
-                                &swt,
-                                params,
-                                scratch,
+                                sub_cp, lm.tau, 4, &spx, &spy, &stt, &swt, params, scratch,
                             );
                             mse_sum += sub_lm.final_data_mse * sub_lm.weight_sum;
                             w_sum += sub_lm.weight_sum;
@@ -1272,7 +1297,11 @@ fn apply_split_proposals(graph: &mut VectorGraph, mut proposals: Vec<SplitPropos
     proposals.truncate(max_splits);
 
     // Apply per edge in reverse prim_idx order so earlier indices stay valid.
-    proposals.sort_by(|a, b| a.edge_idx.cmp(&b.edge_idx).then_with(|| b.prim_idx.cmp(&a.prim_idx)));
+    proposals.sort_by(|a, b| {
+        a.edge_idx
+            .cmp(&b.edge_idx)
+            .then_with(|| b.prim_idx.cmp(&a.prim_idx))
+    });
     for prop in proposals {
         let mid_id = NodeId(graph.nodes.len() as u32);
         let mut nd = Node::new();
@@ -1581,7 +1610,10 @@ fn relax_junctions(
                                 continue;
                             }
                             let idx = yy as usize * img_w + xx as usize;
-                            if has_seg && seg_data[idx] != edge.left_face && seg_data[idx] != edge.right_face {
+                            if has_seg
+                                && seg_data[idx] != edge.left_face
+                                && seg_data[idx] != edge.right_face
+                            {
                                 continue;
                             }
                             let px = xx as f64 + 0.5;
@@ -1643,7 +1675,8 @@ fn relax_junctions(
                 return None;
             }
             // Require strictly decreasing local quadratic model energy.
-            let pred_gain = -(g0 * dp.x + g1 * dp.y) - 0.5 * (h00 * dp.x * dp.x + 2.0 * h01 * dp.x * dp.y + h11 * dp.y * dp.y);
+            let pred_gain = -(g0 * dp.x + g1 * dp.y)
+                - 0.5 * (h00 * dp.x * dp.x + 2.0 * h01 * dp.x * dp.y + h11 * dp.y * dp.y);
             if pred_gain <= 1e-5 {
                 return None;
             }
@@ -1866,7 +1899,8 @@ pub fn refine_graph_bezier_splat_v2(
         .map(|&c| oklab::bgra_u8_to_linear_rgba_f32(c))
         .collect();
 
-    let run_color = params.enable_joint_color && !use_fixed_palette && params.color_solve_rounds > 0;
+    let run_color =
+        params.enable_joint_color && !use_fixed_palette && params.color_solve_rounds > 0;
     let use_par = graph.edges.len() >= 16 && n_px >= 16_384;
 
     // Phase 1 + Phase 2a: 5x5 LM splat + Line<->Cubic + De Casteljau split proposals.
@@ -2213,11 +2247,20 @@ mod tests {
             )],
             ..VectorGraph::default()
         };
-        refine_graph_bezier_splat(&mut graph, &img, &[left, right], &BezierSplatParams::default());
+        refine_graph_bezier_splat(
+            &mut graph,
+            &img,
+            &[left, right],
+            &BezierSplatParams::default(),
+        );
         let EdgePrimitive::Cubic { curve, .. } = &graph.edges[0].fitted_segments[0] else {
             panic!("expected cubic");
         };
-        assert!(curve.cp[1].y > 13.7, "expected cp1.y pulled toward 14.0, got {}", curve.cp[1].y);
+        assert!(
+            curve.cp[1].y > 13.7,
+            "expected cp1.y pulled toward 14.0, got {}",
+            curve.cp[1].y
+        );
     }
 
     #[test]
@@ -2297,7 +2340,10 @@ mod tests {
             &BezierSplatParams::default(),
         );
         assert!(
-            matches!(graph.edges[0].fitted_segments[0], EdgePrimitive::Cubic { .. }),
+            matches!(
+                graph.edges[0].fitted_segments[0],
+                EdgePrimitive::Cubic { .. }
+            ),
             "expected Line to be promoted to Cubic"
         );
     }
@@ -2357,8 +2403,14 @@ mod tests {
                 },
             ],
             face_loops: vec![
-                FaceLoop { half_edges: vec![], is_hole: false },
-                FaceLoop { half_edges: vec![], is_hole: false },
+                FaceLoop {
+                    half_edges: vec![],
+                    is_hole: false,
+                },
+                FaceLoop {
+                    half_edges: vec![],
+                    is_hole: false,
+                },
             ],
             ..VectorGraph::default()
         };
@@ -2433,7 +2485,10 @@ mod tests {
             true,
             &BezierSplatParams::default(),
         );
-        assert!(matches!(graph.edges[0].fitted_segments[0], EdgePrimitive::Line { .. }));
+        assert!(matches!(
+            graph.edges[0].fitted_segments[0],
+            EdgePrimitive::Line { .. }
+        ));
     }
 
     #[test]
@@ -2504,7 +2559,10 @@ mod tests {
             panic!("expected two cubics");
         };
         let new_cos = cos_pair(na.cp[3].sub(na.cp[2]), nb.cp[1].sub(nb.cp[0]));
-        assert!(new_cos > init_cos, "expected smoother tangent: {new_cos} > {init_cos}");
+        assert!(
+            new_cos > init_cos,
+            "expected smoother tangent: {new_cos} > {init_cos}"
+        );
         assert_eq!(na.cp[3], nb.cp[0]);
     }
 
@@ -2528,7 +2586,10 @@ mod tests {
             Color4::new(60, 60, 200, 255),
             Color4::new(210, 210, 210, 255),
         ];
-        let orig_ok: Vec<[f32; 4]> = colors.iter().map(|&c| oklab::bgra_u8_to_oklaba_f32(c)).collect();
+        let orig_ok: Vec<[f32; 4]> = colors
+            .iter()
+            .map(|&c| oklab::bgra_u8_to_oklaba_f32(c))
+            .collect();
         let max_de = solve_global_region_colors(&img, &seg_map, &mut colors, &orig_ok, &[]);
         assert!(max_de > 0.01);
         assert!(colors[0].d[2] > 210 && colors[1].d[2] > 220);
@@ -2596,14 +2657,40 @@ mod tests {
                 ),
             ],
             half_edges: vec![
-                HalfEdge { edge: EdgeId(0), reversed: false, face: 1, twin: HalfEdgeId(1) },
-                HalfEdge { edge: EdgeId(0), reversed: true, face: 0, twin: HalfEdgeId(0) },
-                HalfEdge { edge: EdgeId(1), reversed: false, face: 1, twin: HalfEdgeId(3) },
-                HalfEdge { edge: EdgeId(1), reversed: true, face: 0, twin: HalfEdgeId(2) },
+                HalfEdge {
+                    edge: EdgeId(0),
+                    reversed: false,
+                    face: 1,
+                    twin: HalfEdgeId(1),
+                },
+                HalfEdge {
+                    edge: EdgeId(0),
+                    reversed: true,
+                    face: 0,
+                    twin: HalfEdgeId(0),
+                },
+                HalfEdge {
+                    edge: EdgeId(1),
+                    reversed: false,
+                    face: 1,
+                    twin: HalfEdgeId(3),
+                },
+                HalfEdge {
+                    edge: EdgeId(1),
+                    reversed: true,
+                    face: 0,
+                    twin: HalfEdgeId(2),
+                },
             ],
             face_loops: vec![
-                FaceLoop { half_edges: vec![HalfEdgeId(3), HalfEdgeId(1)], is_hole: false },
-                FaceLoop { half_edges: vec![HalfEdgeId(0), HalfEdgeId(2)], is_hole: false },
+                FaceLoop {
+                    half_edges: vec![HalfEdgeId(3), HalfEdgeId(1)],
+                    is_hole: false,
+                },
+                FaceLoop {
+                    half_edges: vec![HalfEdgeId(0), HalfEdgeId(2)],
+                    is_hole: false,
+                },
             ],
             ..VectorGraph::default()
         };
@@ -2627,17 +2714,54 @@ mod tests {
             true,
             &BezierSplatParams::default(),
         );
-        assert_eq!(graph.nodes[1].pos.y, 12.0, "guard must block move when face area collapses");
+        assert_eq!(
+            graph.nodes[1].pos.y, 12.0,
+            "guard must block move when face area collapses"
+        );
 
         // Now close the two faces with top/bottom borders so real areas (~288) are valid.
-        let top_edge = make_edge(2, -1, 0, true, vec![], vec![NodeId(0), NodeId(3), NodeId(4), NodeId(2)]);
-        let bot_edge = make_edge(3, -1, 1, true, vec![], vec![NodeId(2), NodeId(5), NodeId(6), NodeId(0)]);
+        let top_edge = make_edge(
+            2,
+            -1,
+            0,
+            true,
+            vec![],
+            vec![NodeId(0), NodeId(3), NodeId(4), NodeId(2)],
+        );
+        let bot_edge = make_edge(
+            3,
+            -1,
+            1,
+            true,
+            vec![],
+            vec![NodeId(2), NodeId(5), NodeId(6), NodeId(0)],
+        );
         graph.edges.push(top_edge);
         graph.edges.push(bot_edge);
-        graph.half_edges.push(HalfEdge { edge: EdgeId(2), reversed: false, face: 0, twin: HalfEdgeId(5) });
-        graph.half_edges.push(HalfEdge { edge: EdgeId(2), reversed: true, face: -1, twin: HalfEdgeId(4) });
-        graph.half_edges.push(HalfEdge { edge: EdgeId(3), reversed: false, face: 1, twin: HalfEdgeId(7) });
-        graph.half_edges.push(HalfEdge { edge: EdgeId(3), reversed: true, face: -1, twin: HalfEdgeId(6) });
+        graph.half_edges.push(HalfEdge {
+            edge: EdgeId(2),
+            reversed: false,
+            face: 0,
+            twin: HalfEdgeId(5),
+        });
+        graph.half_edges.push(HalfEdge {
+            edge: EdgeId(2),
+            reversed: true,
+            face: -1,
+            twin: HalfEdgeId(4),
+        });
+        graph.half_edges.push(HalfEdge {
+            edge: EdgeId(3),
+            reversed: false,
+            face: 1,
+            twin: HalfEdgeId(7),
+        });
+        graph.half_edges.push(HalfEdge {
+            edge: EdgeId(3),
+            reversed: true,
+            face: -1,
+            twin: HalfEdgeId(6),
+        });
         graph.face_loops[0].half_edges = vec![HalfEdgeId(4), HalfEdgeId(3), HalfEdgeId(1)];
         graph.face_loops[1].half_edges = vec![HalfEdgeId(0), HalfEdgeId(2), HalfEdgeId(6)];
         compute_all_face_areas_fast(&graph, &mut init_areas);

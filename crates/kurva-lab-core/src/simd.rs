@@ -444,7 +444,10 @@ unsafe fn splat_accum_5x5_avx2(
             let v_g3 = _mm256_mul_ps(_mm256_mul_ps(v_neg_ny, v_da_dd), v_b2);
             let v_g4 = _mm256_sub_ps(
                 v_zero,
-                _mm256_mul_ps(_mm256_mul_ps(v_da_du, _mm256_sub_ps(v_u, v_half)), v_inv_tau),
+                _mm256_mul_ps(
+                    _mm256_mul_ps(v_da_du, _mm256_sub_ps(v_u, v_half)),
+                    v_inv_tau,
+                ),
             );
 
             let mut g0_arr = [0.0_f32; 8];
@@ -558,23 +561,54 @@ mod tests {
     fn splat_accum_5x5_matches_scalar() {
         let n = 45usize;
         let sd: Vec<f32> = (0..n).map(|i| (i as f32 - 22.0) * 0.08).collect();
-        let w_ang: Vec<f32> = (0..n).map(|i| 0.5 + 0.2 * ((i as f32 * 0.3).sin().abs())).collect();
-        let t_tgt: Vec<f32> = (0..n).map(|i| (i as f32 / n as f32).clamp(0.0, 1.0)).collect();
-        let wt: Vec<f32> = (0..n).map(|i| 0.2 + 0.8 * ((i as f32 * 0.2).cos().abs())).collect();
-        let b1: Vec<f32> = (0..n).map(|i| { let t = i as f32 / n as f32; 3.0 * (1.0 - t) * (1.0 - t) * t }).collect();
-        let b2: Vec<f32> = (0..n).map(|i| { let t = i as f32 / n as f32; 3.0 * (1.0 - t) * t * t }).collect();
+        let w_ang: Vec<f32> = (0..n)
+            .map(|i| 0.5 + 0.2 * ((i as f32 * 0.3).sin().abs()))
+            .collect();
+        let t_tgt: Vec<f32> = (0..n)
+            .map(|i| (i as f32 / n as f32).clamp(0.0, 1.0))
+            .collect();
+        let wt: Vec<f32> = (0..n)
+            .map(|i| 0.2 + 0.8 * ((i as f32 * 0.2).cos().abs()))
+            .collect();
+        let b1: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                3.0 * (1.0 - t) * (1.0 - t) * t
+            })
+            .collect();
+        let b2: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                3.0 * (1.0 - t) * t * t
+            })
+            .collect();
         let nx: Vec<f32> = (0..n).map(|i| (i as f32 * 0.1).cos()).collect();
         let ny: Vec<f32> = (0..n).map(|i| (i as f32 * 0.1).sin()).collect();
 
         let got = splat_accum_5x5(&sd, &w_ang, &t_tgt, &wt, &b1, &b2, &nx, &ny, 1.1, true);
         let exp = splat_accum_5x5_scalar(&sd, &w_ang, &t_tgt, &wt, &b1, &b2, &nx, &ny, 1.1, true);
 
-        assert!((got.energy - exp.energy).abs() < 1e-4, "energy: {} vs {}", got.energy, exp.energy);
+        assert!(
+            (got.energy - exp.energy).abs() < 1e-4,
+            "energy: {} vs {}",
+            got.energy,
+            exp.energy
+        );
         for k in 0..5 {
-            assert!((got.jtr[k] - exp.jtr[k]).abs() < 1e-4, "jtr[{k}]: {} vs {}", got.jtr[k], exp.jtr[k]);
+            assert!(
+                (got.jtr[k] - exp.jtr[k]).abs() < 1e-4,
+                "jtr[{k}]: {} vs {}",
+                got.jtr[k],
+                exp.jtr[k]
+            );
         }
         for k in 0..15 {
-            assert!((got.jtj[k] - exp.jtj[k]).abs() < 1e-4, "jtj[{k}]: {} vs {}", got.jtj[k], exp.jtj[k]);
+            assert!(
+                (got.jtj[k] - exp.jtj[k]).abs() < 1e-4,
+                "jtj[{k}]: {} vs {}",
+                got.jtj[k],
+                exp.jtj[k]
+            );
         }
         let got_e = splat_accum_5x5(&sd, &w_ang, &t_tgt, &wt, &b1, &b2, &nx, &ny, 1.1, false);
         assert!((got_e.energy - exp.energy).abs() < 1e-4);

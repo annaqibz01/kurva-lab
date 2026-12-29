@@ -49,11 +49,7 @@ struct GmCtx<'a> {
 }
 
 /// Non-AA per-edge contour smoother operating directly on [`VectorGraph`].
-pub fn smooth_graph(
-    graph: &mut VectorGraph,
-    vi: &mut VectorImage,
-    params: &ContourSmootherParams,
-) {
+pub fn smooth_graph(graph: &mut VectorGraph, vi: &mut VectorImage, params: &ContourSmootherParams) {
     for nd in &mut graph.nodes {
         nd.pos = nd.init_pos;
     }
@@ -72,7 +68,14 @@ pub fn smooth_graph_aa(
     // Reuse AA sub-pixel initialization on `vi`, then copy initialized positions to `graph`.
     let mut init_params = params.clone();
     init_params.is_enabled = [0, 0, 0];
-    crate::contour_smoother::smooth_contours_aa(vi, &graph.face_pixel_counts, &init_params, src, seg_map, pal);
+    crate::contour_smoother::smooth_contours_aa(
+        vi,
+        &graph.face_pixel_counts,
+        &init_params,
+        src,
+        seg_map,
+        pal,
+    );
     for (dst, src_nd) in graph.nodes.iter_mut().zip(vi.nodes.iter()) {
         dst.pos = src_nd.pos;
     }
@@ -1267,7 +1270,10 @@ mod tests {
         compute_all_face_areas_fast(&graph, &mut fast_areas);
         for (r, &fa) in fast_areas.iter().enumerate() {
             let ref_a = graph.face_signed_area(r);
-            assert!((fa - ref_a).abs() < 1e-12, "face {r}: fast={fa} ref={ref_a}");
+            assert!(
+                (fa - ref_a).abs() < 1e-12,
+                "face {r}: fast={fa} ref={ref_a}"
+            );
         }
     }
 

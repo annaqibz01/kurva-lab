@@ -19,9 +19,9 @@ fn region_touches_border(vi: &VectorImage, rid: usize) -> bool {
         return false;
     }
     reg.node_indices.iter().any(|&nid| {
-        vi.nodes
-            .get(nid)
-            .is_some_and(|nd| nd.pos.x <= 0.0 || nd.pos.x >= wf || nd.pos.y <= 0.0 || nd.pos.y >= hf)
+        vi.nodes.get(nid).is_some_and(|nd| {
+            nd.pos.x <= 0.0 || nd.pos.x >= wf || nd.pos.y <= 0.0 || nd.pos.y >= hf
+        })
     })
 }
 
@@ -83,7 +83,12 @@ mod tests {
     use super::*;
     use kurva_lab_core::{Color4, Node, Region, Vec2};
 
-    fn make_vi_with_regions(width: usize, height: usize, nodes: Vec<Node>, regions: Vec<Region>) -> VectorImage {
+    fn make_vi_with_regions(
+        width: usize,
+        height: usize,
+        nodes: Vec<Node>,
+        regions: Vec<Region>,
+    ) -> VectorImage {
         VectorImage {
             width,
             height,

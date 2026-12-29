@@ -291,7 +291,8 @@ impl VectorEngine {
         let t_pal = Instant::now();
         let (seg_params, sub_params, smooth_params, bez_params) = self.load_preset(preset_code);
         let _ = run_classify_prng_pass;
-        let use_bilateral = !use_fixed_palette && self.work_img.width().min(self.work_img.height()) > 64;
+        let use_bilateral =
+            !use_fixed_palette && self.work_img.width().min(self.work_img.height()) > 64;
         let seg_img_owned;
         let seg_img = if use_bilateral {
             seg_img_owned = apply_bilateral_oklab_5x5(&self.work_img, 1.2, 0.035);

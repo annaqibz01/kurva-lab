@@ -677,12 +677,57 @@ fn run_profile(args: &[String]) {
     let ref_inputs = Path::new(".refs/vector-machine-re/wine_test/inputs");
     type ProfileSpec<'a> = (&'a str, &'a str, bool, usize, bool, usize, bool, bool);
     let fixtures: [ProfileSpec<'_>; 6] = [
-        ("logo_sharp", "logo_sharp.bgra", true, 4, false, 2, false, false),
-        ("transparent", "transparent.bgra", false, 0, false, 2, false, false),
-        ("transparent_flat", "transparent.bgra", false, 0, false, 2, false, true),
-        ("tiny_edge", "tiny_edge.bgra", false, 0, false, 2, false, false),
+        (
+            "logo_sharp",
+            "logo_sharp.bgra",
+            true,
+            4,
+            false,
+            2,
+            false,
+            false,
+        ),
+        (
+            "transparent",
+            "transparent.bgra",
+            false,
+            0,
+            false,
+            2,
+            false,
+            false,
+        ),
+        (
+            "transparent_flat",
+            "transparent.bgra",
+            false,
+            0,
+            false,
+            2,
+            false,
+            true,
+        ),
+        (
+            "tiny_edge",
+            "tiny_edge.bgra",
+            false,
+            0,
+            false,
+            2,
+            false,
+            false,
+        ),
         ("logo_aa", "logo_aa.bgra", true, 3, true, 4, true, false),
-        ("photo_grad", "photo_grad.bgra", false, 0, false, 7, true, false),
+        (
+            "photo_grad",
+            "photo_grad.bgra",
+            false,
+            0,
+            false,
+            7,
+            true,
+            false,
+        ),
     ];
     for (name, file, fixed, k, aa, preset, cls_prng, flat) in fixtures {
         let p = ref_inputs.join(file);
@@ -721,4 +766,3 @@ fn run_profile(args: &[String]) {
     let tm = eng.run_pipeline_with_preset_profiled(true, 3, true, 4, true);
     println!("synth_aa_1024    (1024x1024): {}", tm.format_line());
 }
-
