@@ -229,21 +229,70 @@ pub struct SplatNormalEq5 {
     pub jtr: [f64; 5],
 }
 
+/// Read-only Structure-of-Arrays view over narrow-band splat samples.
+#[derive(Clone, Copy)]
+pub struct SplatSoaView<'a> {
+    pub sd: &'a [f32],
+    pub w_ang: &'a [f32],
+    pub t_tgt: &'a [f32],
+    pub wt: &'a [f32],
+    pub b1: &'a [f32],
+    pub b2: &'a [f32],
+    pub nx: &'a [f32],
+    pub ny: &'a [f32],
+}
+
+impl<'a> SplatSoaView<'a> {
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.sd
+            .len()
+            .min(self.w_ang.len())
+            .min(self.t_tgt.len())
+            .min(self.wt.len())
+            .min(self.b1.len())
+            .min(self.b2.len())
+            .min(self.nx.len())
+            .min(self.ny.len())
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    fn truncated(self, n: usize) -> Self {
+        Self {
+            sd: &self.sd[..n],
+            w_ang: &self.w_ang[..n],
+            t_tgt: &self.t_tgt[..n],
+            wt: &self.wt[..n],
+            b1: &self.b1[..n],
+            b2: &self.b2[..n],
+            nx: &self.nx[..n],
+            ny: &self.ny[..n],
+        }
+    }
+}
+
 #[inline]
-#[allow(clippy::too_many_arguments)]
 fn accum_lane_5x5(
     out: &mut SplatNormalEq5,
-    sd: f32,
-    w_ang: f32,
-    t_tgt: f32,
-    wt: f32,
-    b1: f32,
-    b2: f32,
-    nx: f32,
-    ny: f32,
+    view: SplatSoaView<'_>,
+    idx: usize,
     inv_tau: f32,
     compute_grad: bool,
 ) {
+    let sd = view.sd[idx];
+    let w_ang = view.w_ang[idx];
+    let t_tgt = view.t_tgt[idx];
+    let wt = view.wt[idx];
+    let b1 = view.b1[idx];
+    let b2 = view.b2[idx];
+    let nx = view.nx[idx];
+    let ny = view.ny[idx];
+
     // Compact-support cubic smoothstep over [-tau * w_ang, +tau * w_ang].
     let inv_span = 0.5_f32 * inv_tau / w_ang.max(0.25);
     let u_raw = 0.5_f32 + sd * inv_span;
@@ -257,142 +306,167 @@ fn accum_lane_5x5(
     if compute_grad && u_raw > 0.0_f32 && u_raw < 1.0_f32 {
         let dalpha_du = 6.0_f32 * u * (1.0_f32 - u);
         let dalpha_dd = dalpha_du * inv_span;
-        let g0 = (-nx * dalpha_dd * b1) as f64;
-        let g1 = (-ny * dalpha_dd * b1) as f64;
-        let g2 = (-nx * dalpha_dd * b2) as f64;
-        let g3 = (-ny * dalpha_dd * b2) as f64;
-        let g4 = (-dalpha_du * (u - 0.5_f32) * inv_tau) as f64;
-        let g = [g0, g1, g2, g3, g4];
+        let g = [
+            (-nx * dalpha_dd * b1) as f64,
+            (-ny * dalpha_dd * b1) as f64,
+            (-nx * dalpha_dd * b2) as f64,
+            (-ny * dalpha_dd * b2) as f64,
+            (-dalpha_du * (u - 0.5_f32) * inv_tau) as f64,
+        ];
+        accum_normal_eq_lane(out, wf, rf, g);
+    }
+}
 
-        let wr = wf * rf;
-        let mut idx = 0usize;
-        for i in 0..5 {
-            let wgi = wf * g[i];
-            out.jtr[i] += wr * g[i];
-            for &gj in &g[i..] {
-                out.jtj[idx] += wgi * gj;
-                idx += 1;
-            }
+#[inline]
+fn accum_normal_eq_lane(out: &mut SplatNormalEq5, wf: f64, rf: f64, g: [f64; 5]) {
+    let wr = wf * rf;
+    let mut k = 0usize;
+    for row in 0..5 {
+        let wgr = wf * g[row];
+        out.jtr[row] += wr * g[row];
+        for &gc in &g[row..] {
+            out.jtj[k] += wgr * gc;
+            k += 1;
         }
     }
 }
 
 /// Scalar fallback for [`splat_accum_5x5`].
-#[allow(clippy::too_many_arguments)]
 pub fn splat_accum_5x5_scalar(
-    sd: &[f32],
-    w_ang: &[f32],
-    t_tgt: &[f32],
-    wt: &[f32],
-    b1: &[f32],
-    b2: &[f32],
-    nx: &[f32],
-    ny: &[f32],
+    view: SplatSoaView<'_>,
     inv_tau: f32,
     compute_grad: bool,
 ) -> SplatNormalEq5 {
     let mut out = SplatNormalEq5::default();
-    let n = sd
-        .len()
-        .min(w_ang.len())
-        .min(t_tgt.len())
-        .min(wt.len())
-        .min(b1.len())
-        .min(b2.len())
-        .min(nx.len())
-        .min(ny.len());
+    let n = view.len();
     for i in 0..n {
-        accum_lane_5x5(
-            &mut out,
-            sd[i],
-            w_ang[i],
-            t_tgt[i],
-            wt[i],
-            b1[i],
-            b2[i],
-            nx[i],
-            ny[i],
-            inv_tau,
-            compute_grad,
-        );
+        accum_lane_5x5(&mut out, view, i, inv_tau, compute_grad);
     }
     out
 }
 
 /// Evaluates compact-support cubic smoothstep anisotropic soft-SDF energy and
 /// (optionally) 5x5 normal equations `J^T J` / `J^T r` over SoA narrow-band samples.
-/// Dispatches to AVX2 (`f32x8`) when `sd.len() >= 16` and AVX2 is supported.
-#[allow(clippy::too_many_arguments)]
+/// Dispatches to AVX2 (`f32x8`) when `view.len() >= 16` and AVX2 is supported.
 #[inline]
-pub fn splat_accum_5x5(
-    sd: &[f32],
-    w_ang: &[f32],
-    t_tgt: &[f32],
-    wt: &[f32],
-    b1: &[f32],
-    b2: &[f32],
-    nx: &[f32],
-    ny: &[f32],
-    inv_tau: f32,
-    compute_grad: bool,
-) -> SplatNormalEq5 {
+pub fn splat_accum_5x5(view: SplatSoaView<'_>, inv_tau: f32, compute_grad: bool) -> SplatNormalEq5 {
     #[cfg(target_arch = "x86_64")]
     {
-        let n = sd
-            .len()
-            .min(w_ang.len())
-            .min(t_tgt.len())
-            .min(wt.len())
-            .min(b1.len())
-            .min(b2.len())
-            .min(nx.len())
-            .min(ny.len());
+        let n = view.len();
         if n >= 16 && is_x86_feature_detected!("avx2") {
             // SAFETY: Runtime check above guarantees AVX2 support on this CPU.
-            return unsafe {
-                splat_accum_5x5_avx2(
-                    &sd[..n],
-                    &w_ang[..n],
-                    &t_tgt[..n],
-                    &wt[..n],
-                    &b1[..n],
-                    &b2[..n],
-                    &nx[..n],
-                    &ny[..n],
-                    inv_tau,
-                    compute_grad,
-                )
-            };
+            return unsafe { splat_accum_5x5_avx2(view.truncated(n), inv_tau, compute_grad) };
         }
     }
-    splat_accum_5x5_scalar(sd, w_ang, t_tgt, wt, b1, b2, nx, ny, inv_tau, compute_grad)
+    splat_accum_5x5_scalar(view, inv_tau, compute_grad)
+}
+
+#[cfg(target_arch = "x86_64")]
+struct Grad8Input {
+    v_u: std::arch::x86_64::__m256,
+    v_inv_span: std::arch::x86_64::__m256,
+    inv_tau: f32,
+    wt_arr: [f32; 8],
+    r_arr: [f32; 8],
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
+unsafe fn accumulate_8_lanes_energy(wt_arr: &[f32; 8], r_arr: &[f32; 8], out: &mut SplatNormalEq5) {
+    for lane in 0..8 {
+        let wf = wt_arr[lane] as f64;
+        let rf = r_arr[lane] as f64;
+        out.energy += wf * rf * rf;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn accumulate_8_lanes_grad(
+    view: SplatSoaView<'_>,
+    i: usize,
+    inp: Grad8Input,
+    out: &mut SplatNormalEq5,
+) {
+    use std::arch::x86_64::*;
+
+    let v_zero = _mm256_setzero_ps();
+    let v_half = _mm256_set1_ps(0.5_f32);
+    let v_one = _mm256_set1_ps(1.0_f32);
+    let v_six = _mm256_set1_ps(6.0_f32);
+    let v_inv_tau = _mm256_set1_ps(inp.inv_tau);
+
+    // SAFETY: caller guarantees `i + 8 <= view.len()` so all 8-lane loads are in bounds.
+    let (v_b1, v_b2, v_nx, v_ny) = unsafe {
+        (
+            _mm256_loadu_ps(view.b1.as_ptr().add(i)),
+            _mm256_loadu_ps(view.b2.as_ptr().add(i)),
+            _mm256_loadu_ps(view.nx.as_ptr().add(i)),
+            _mm256_loadu_ps(view.ny.as_ptr().add(i)),
+        )
+    };
+    // `u * (1 - u)` is identically 0.0 when clamped at 0.0 or 1.0.
+    let v_da_du = _mm256_mul_ps(v_six, _mm256_mul_ps(inp.v_u, _mm256_sub_ps(v_one, inp.v_u)));
+    let v_da_dd = _mm256_mul_ps(v_da_du, inp.v_inv_span);
+    let v_neg_nx = _mm256_sub_ps(v_zero, v_nx);
+    let v_neg_ny = _mm256_sub_ps(v_zero, v_ny);
+    let v_g0 = _mm256_mul_ps(_mm256_mul_ps(v_neg_nx, v_da_dd), v_b1);
+    let v_g1 = _mm256_mul_ps(_mm256_mul_ps(v_neg_ny, v_da_dd), v_b1);
+    let v_g2 = _mm256_mul_ps(_mm256_mul_ps(v_neg_nx, v_da_dd), v_b2);
+    let v_g3 = _mm256_mul_ps(_mm256_mul_ps(v_neg_ny, v_da_dd), v_b2);
+    let v_g4 = _mm256_sub_ps(
+        v_zero,
+        _mm256_mul_ps(
+            _mm256_mul_ps(v_da_du, _mm256_sub_ps(inp.v_u, v_half)),
+            v_inv_tau,
+        ),
+    );
+
+    let (mut g0, mut g1, mut g2, mut g3, mut g4) = (
+        [0.0_f32; 8],
+        [0.0_f32; 8],
+        [0.0_f32; 8],
+        [0.0_f32; 8],
+        [0.0_f32; 8],
+    );
+    // SAFETY: arrays hold exact 8 `f32` lanes matching `_mm256_storeu_ps`.
+    unsafe {
+        _mm256_storeu_ps(g0.as_mut_ptr(), v_g0);
+        _mm256_storeu_ps(g1.as_mut_ptr(), v_g1);
+        _mm256_storeu_ps(g2.as_mut_ptr(), v_g2);
+        _mm256_storeu_ps(g3.as_mut_ptr(), v_g3);
+        _mm256_storeu_ps(g4.as_mut_ptr(), v_g4);
+    }
+    for lane in 0..8 {
+        let wf = inp.wt_arr[lane] as f64;
+        let rf = inp.r_arr[lane] as f64;
+        out.energy += wf * rf * rf;
+        let g = [
+            g0[lane] as f64,
+            g1[lane] as f64,
+            g2[lane] as f64,
+            g3[lane] as f64,
+            g4[lane] as f64,
+        ];
+        accum_normal_eq_lane(out, wf, rf, g);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
 unsafe fn splat_accum_5x5_avx2(
-    sd: &[f32],
-    w_ang: &[f32],
-    t_tgt: &[f32],
-    wt: &[f32],
-    b1: &[f32],
-    b2: &[f32],
-    nx: &[f32],
-    ny: &[f32],
+    view: SplatSoaView<'_>,
     inv_tau: f32,
     compute_grad: bool,
 ) -> SplatNormalEq5 {
     use std::arch::x86_64::*;
 
-    let n = sd.len();
+    let n = view.sd.len();
     let mut out = SplatNormalEq5::default();
-    let v_inv_tau = _mm256_set1_ps(inv_tau);
     let v_half_inv_tau = _mm256_set1_ps(0.5_f32 * inv_tau);
     let v_one = _mm256_set1_ps(1.0_f32);
     let v_two = _mm256_set1_ps(2.0_f32);
     let v_three = _mm256_set1_ps(3.0_f32);
-    let v_six = _mm256_set1_ps(6.0_f32);
     let v_half = _mm256_set1_ps(0.5_f32);
     let v_min_w = _mm256_set1_ps(0.25_f32);
     let v_zero = _mm256_setzero_ps();
@@ -402,10 +476,10 @@ unsafe fn splat_accum_5x5_avx2(
         // SAFETY: `i + 8 <= n` guarantees 8 valid `f32` reads in every slice.
         let (v_sd, v_wang, v_ttgt, v_wt) = unsafe {
             (
-                _mm256_loadu_ps(sd.as_ptr().add(i)),
-                _mm256_loadu_ps(w_ang.as_ptr().add(i)),
-                _mm256_loadu_ps(t_tgt.as_ptr().add(i)),
-                _mm256_loadu_ps(wt.as_ptr().add(i)),
+                _mm256_loadu_ps(view.sd.as_ptr().add(i)),
+                _mm256_loadu_ps(view.w_ang.as_ptr().add(i)),
+                _mm256_loadu_ps(view.t_tgt.as_ptr().add(i)),
+                _mm256_loadu_ps(view.wt.as_ptr().add(i)),
             )
         };
         let v_inv_span = _mm256_div_ps(v_half_inv_tau, _mm256_max_ps(v_wang, v_min_w));
@@ -424,91 +498,28 @@ unsafe fn splat_accum_5x5_avx2(
         }
 
         if compute_grad {
-            // SAFETY: `i + 8 <= n` guarantees 8 valid `f32` reads in every slice.
-            let (v_b1, v_b2, v_nx, v_ny) = unsafe {
-                (
-                    _mm256_loadu_ps(b1.as_ptr().add(i)),
-                    _mm256_loadu_ps(b2.as_ptr().add(i)),
-                    _mm256_loadu_ps(nx.as_ptr().add(i)),
-                    _mm256_loadu_ps(ny.as_ptr().add(i)),
-                )
+            let inp = Grad8Input {
+                v_u,
+                v_inv_span,
+                inv_tau,
+                wt_arr,
+                r_arr,
             };
-            // `u * (1 - u)` is identically 0.0 when clamped at 0.0 or 1.0.
-            let v_da_du = _mm256_mul_ps(v_six, _mm256_mul_ps(v_u, _mm256_sub_ps(v_one, v_u)));
-            let v_da_dd = _mm256_mul_ps(v_da_du, v_inv_span);
-            let v_neg_nx = _mm256_sub_ps(v_zero, v_nx);
-            let v_neg_ny = _mm256_sub_ps(v_zero, v_ny);
-            let v_g0 = _mm256_mul_ps(_mm256_mul_ps(v_neg_nx, v_da_dd), v_b1);
-            let v_g1 = _mm256_mul_ps(_mm256_mul_ps(v_neg_ny, v_da_dd), v_b1);
-            let v_g2 = _mm256_mul_ps(_mm256_mul_ps(v_neg_nx, v_da_dd), v_b2);
-            let v_g3 = _mm256_mul_ps(_mm256_mul_ps(v_neg_ny, v_da_dd), v_b2);
-            let v_g4 = _mm256_sub_ps(
-                v_zero,
-                _mm256_mul_ps(
-                    _mm256_mul_ps(v_da_du, _mm256_sub_ps(v_u, v_half)),
-                    v_inv_tau,
-                ),
-            );
-
-            let mut g0_arr = [0.0_f32; 8];
-            let mut g1_arr = [0.0_f32; 8];
-            let mut g2_arr = [0.0_f32; 8];
-            let mut g3_arr = [0.0_f32; 8];
-            let mut g4_arr = [0.0_f32; 8];
-            // SAFETY: arrays hold exact 8 `f32` lanes matching `_mm256_storeu_ps`.
+            // SAFETY: AVX2 is enabled on this function and `i + 8 <= n`.
             unsafe {
-                _mm256_storeu_ps(g0_arr.as_mut_ptr(), v_g0);
-                _mm256_storeu_ps(g1_arr.as_mut_ptr(), v_g1);
-                _mm256_storeu_ps(g2_arr.as_mut_ptr(), v_g2);
-                _mm256_storeu_ps(g3_arr.as_mut_ptr(), v_g3);
-                _mm256_storeu_ps(g4_arr.as_mut_ptr(), v_g4);
-            }
-            for lane in 0..8 {
-                let wf = wt_arr[lane] as f64;
-                let rf = r_arr[lane] as f64;
-                out.energy += wf * rf * rf;
-                let g = [
-                    g0_arr[lane] as f64,
-                    g1_arr[lane] as f64,
-                    g2_arr[lane] as f64,
-                    g3_arr[lane] as f64,
-                    g4_arr[lane] as f64,
-                ];
-                let wr = wf * rf;
-                let mut idx = 0usize;
-                for row in 0..5 {
-                    let wgr = wf * g[row];
-                    out.jtr[row] += wr * g[row];
-                    for &gc in &g[row..] {
-                        out.jtj[idx] += wgr * gc;
-                        idx += 1;
-                    }
-                }
+                accumulate_8_lanes_grad(view, i, inp, &mut out);
             }
         } else {
-            for lane in 0..8 {
-                let wf = wt_arr[lane] as f64;
-                let rf = r_arr[lane] as f64;
-                out.energy += wf * rf * rf;
+            // SAFETY: AVX2 is enabled on this function.
+            unsafe {
+                accumulate_8_lanes_energy(&wt_arr, &r_arr, &mut out);
             }
         }
         i += 8;
     }
 
     while i < n {
-        accum_lane_5x5(
-            &mut out,
-            sd[i],
-            w_ang[i],
-            t_tgt[i],
-            wt[i],
-            b1[i],
-            b2[i],
-            nx[i],
-            ny[i],
-            inv_tau,
-            compute_grad,
-        );
+        accum_lane_5x5(&mut out, view, i, inv_tau, compute_grad);
         i += 1;
     }
     out
@@ -585,8 +596,18 @@ mod tests {
         let nx: Vec<f32> = (0..n).map(|i| (i as f32 * 0.1).cos()).collect();
         let ny: Vec<f32> = (0..n).map(|i| (i as f32 * 0.1).sin()).collect();
 
-        let got = splat_accum_5x5(&sd, &w_ang, &t_tgt, &wt, &b1, &b2, &nx, &ny, 1.1, true);
-        let exp = splat_accum_5x5_scalar(&sd, &w_ang, &t_tgt, &wt, &b1, &b2, &nx, &ny, 1.1, true);
+        let view = SplatSoaView {
+            sd: &sd,
+            w_ang: &w_ang,
+            t_tgt: &t_tgt,
+            wt: &wt,
+            b1: &b1,
+            b2: &b2,
+            nx: &nx,
+            ny: &ny,
+        };
+        let got = splat_accum_5x5(view, 1.1, true);
+        let exp = splat_accum_5x5_scalar(view, 1.1, true);
 
         assert!(
             (got.energy - exp.energy).abs() < 1e-4,
@@ -610,7 +631,7 @@ mod tests {
                 exp.jtj[k]
             );
         }
-        let got_e = splat_accum_5x5(&sd, &w_ang, &t_tgt, &wt, &b1, &b2, &nx, &ny, 1.1, false);
+        let got_e = splat_accum_5x5(view, 1.1, false);
         assert!((got_e.energy - exp.energy).abs() < 1e-4);
     }
 }
