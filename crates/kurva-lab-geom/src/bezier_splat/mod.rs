@@ -20,6 +20,7 @@ mod band;
 mod color_solve;
 mod edge_pass;
 mod math;
+mod merge_pass;
 mod seam_junc;
 mod solver;
 
@@ -76,6 +77,11 @@ pub struct BezierSplatParams {
     pub use_mdl_decisions: bool,
     pub mdl_lambda: f64,
     pub use_box_filter_seam_g1: bool,
+
+    // Phase 7: watertight G1 cubic-pair merging pass (inverse of De Casteljau split)
+    pub enable_cubic_merge: bool,
+    pub cubic_merge_cos_min: f64,
+    pub cubic_merge_max_err_px: f64,
 }
 
 impl Default for BezierSplatParams {
@@ -88,7 +94,7 @@ impl Default for BezierSplatParams {
             max_tau: 2.80,
             max_lm_iters: 6,
             max_disp: 1.25,
-            reg_weight: 0.02,
+            reg_weight: 0.04,
             tau_reg_weight: 0.01,
             min_delta_e: 0.018,
             min_chord_len: 2.5,
@@ -118,6 +124,10 @@ impl Default for BezierSplatParams {
             use_mdl_decisions: true,
             mdl_lambda: 0.5,
             use_box_filter_seam_g1: true,
+
+            enable_cubic_merge: true,
+            cubic_merge_cos_min: 0.94,
+            cubic_merge_max_err_px: 0.35,
         }
     }
 }
@@ -231,6 +241,9 @@ pub fn refine_graph_bezier_splat_v2(
             cur_terms = next_terms;
         }
     }
+
+    // Phase 4: Watertight G1 cubic-pair merging (replaces chains of micro-cubics with smooth sweeps).
+    merge_pass::merge_smooth_cubics_graph(graph, params);
 }
 
 /// Backward-compatible wrapper preserving the v1 signature (geometry-only refinement).

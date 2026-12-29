@@ -198,7 +198,7 @@ fn edge_error_scale(edge: &SharedEdge, region_colors: &[Color4<u8>]) -> f64 {
     let b = oklab::bgra_u8_to_oklaba_f32(cr);
     let de = oklab::oklaba_dist_sq_f32(a, b).sqrt() as f64;
     let t = ((de - 0.03) / (0.25 - 0.03)).clamp(0.0, 1.0);
-    1.65 + t * (0.65 - 1.65)
+    1.65 + t * (1.00 - 1.65)
 }
 
 fn fit_single_edge(
@@ -488,7 +488,7 @@ mod tests {
         let s_hi = edge_error_scale(&edge, &high_contrast);
         let s_lo = edge_error_scale(&edge, &low_contrast);
         assert!(s_hi < s_lo, "expected s_hi ({s_hi}) < s_lo ({s_lo})");
-        assert!((s_hi - 0.65).abs() < 1e-6);
+        assert!((s_hi - 1.00).abs() < 1e-6);
         assert!((s_lo - 1.65).abs() < 1e-6);
     }
 }

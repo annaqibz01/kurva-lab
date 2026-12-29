@@ -178,6 +178,11 @@ fn smooth_graph_inner(
         }
     }
 
-    taubin_smooth_graph(graph, &init_areas, &mut area_buf, &TaubinParams::default());
+    taubin_smooth_graph(
+        graph,
+        &init_areas,
+        &mut area_buf,
+        &TaubinParams::for_canvas(graph.width, graph.height),
+    );
     sync_nodes_to_vector_image(graph, vi);
 }
