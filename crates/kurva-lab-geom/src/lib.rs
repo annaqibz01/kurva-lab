@@ -4,6 +4,7 @@ pub mod bezier_fitter;
 pub mod bezier_splat;
 pub mod boundary_tracer;
 pub mod contour_smoother;
+pub mod corner_features;
 pub mod edge_fitter;
 pub mod edge_smoother;
 pub mod exact_gm;
@@ -19,6 +20,7 @@ pub use contour_smoother::{
     ContourSmootherParams, dot_gg, find_displacement_potential, is_probably_punctured_node,
     node_displacement_sq, smooth_contours, smooth_contours_aa,
 };
+pub use corner_features::{CornerFeaturesV2, extract_corner_features_v2, is_sharp_corner_v2};
 pub use edge_fitter::{fit_graph_edges, fit_graph_edges_adaptive};
 pub use edge_smoother::{TaubinParams, smooth_graph, smooth_graph_aa};
 pub use exact_gm::ExactGmEngine;
