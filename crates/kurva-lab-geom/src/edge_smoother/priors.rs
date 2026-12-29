@@ -216,11 +216,18 @@ pub(super) fn find_potential_graph(
     let len_w = params.length_penalty_weights[phase];
     let prior_is_quad = params.prior_types[phase] == 0;
     let mut tot: f64 = if graph.edges.len() >= 256 && graph.nodes.len() >= 16_384 {
-        graph
+        const EDGE_CHUNK: usize = 64;
+        let partials: Vec<f64> = graph
             .edges
-            .par_iter()
-            .map(|edge| edge_prior_potential(edge, graph, len_w, prior_is_quad))
-            .sum()
+            .par_chunks(EDGE_CHUNK)
+            .map(|chunk| {
+                chunk
+                    .iter()
+                    .map(|edge| edge_prior_potential(edge, graph, len_w, prior_is_quad))
+                    .sum()
+            })
+            .collect();
+        partials.into_iter().sum()
     } else {
         graph
             .edges

@@ -141,12 +141,11 @@ impl ExactGmEngine {
             let n_regs = vi.regions.len();
             if total_px >= 65_536 {
                 use rayon::prelude::*;
-                let sum_sse: f64 = self
-                    .rendered
+                self.rendered
                     .par_iter_mut()
                     .zip(self.cell_sse.par_iter_mut())
                     .enumerate()
-                    .map(|(cell, (dst, sse_out))| {
+                    .for_each(|(cell, (dst, sse_out))| {
                         if let Some(sm) = sm_data {
                             let rid = sm[cell];
                             if rid >= 0 && (rid as usize) < n_regs {
@@ -156,12 +155,9 @@ impl ExactGmEngine {
                                 }
                             }
                         }
-                        let e = Self::pixel_err_sq(*dst, img_data[cell]);
-                        *sse_out = e;
-                        e
-                    })
-                    .sum();
-                self.total_sse = sum_sse;
+                        *sse_out = Self::pixel_err_sq(*dst, img_data[cell]);
+                    });
+                self.total_sse = self.cell_sse.iter().copied().sum();
             } else {
                 if let Some(sm) = sm_data {
                     for (dst, &rid) in self.rendered.iter_mut().zip(sm.iter()).take(total_px) {

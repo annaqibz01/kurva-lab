@@ -82,18 +82,18 @@ fn accum_interior_stats(
     let src_data = src_img.data();
     let seg_data = seg_map.map.data();
 
-    let (diag, rhs, alpha_sum, alpha_cnt) = (0..h)
+    const ROW_CHUNK: usize = 64;
+    let n_chunks = h.div_ceil(ROW_CHUNK);
+    let partials: Vec<InteriorColorStats> = (0..n_chunks)
         .into_par_iter()
-        .fold(
-            || {
-                (
-                    vec![0.0_f64; n_reg],
-                    vec![[0.0_f64; 3]; n_reg],
-                    vec![0.0_f64; n_reg],
-                    vec![0u32; n_reg],
-                )
-            },
-            |(mut d, mut b, mut asum, mut acnt), y| {
+        .map(|ci| {
+            let y0 = ci * ROW_CHUNK;
+            let y1 = (y0 + ROW_CHUNK).min(h);
+            let mut d = vec![0.0_f64; n_reg];
+            let mut b = vec![[0.0_f64; 3]; n_reg];
+            let mut asum = vec![0.0_f64; n_reg];
+            let mut acnt = vec![0u32; n_reg];
+            for y in y0..y1 {
                 let row = y * w;
                 for x in 0..w {
                     let idx = row + x;
@@ -119,30 +119,30 @@ fn accum_interior_stats(
                     b[su][1] += ok[1] as f64;
                     b[su][2] += ok[2] as f64;
                 }
-                (d, b, asum, acnt)
-            },
-        )
-        .reduce(
-            || {
-                (
-                    vec![0.0_f64; n_reg],
-                    vec![[0.0_f64; 3]; n_reg],
-                    vec![0.0_f64; n_reg],
-                    vec![0u32; n_reg],
-                )
-            },
-            |mut a, b| {
-                for r in 0..n_reg {
-                    a.0[r] += b.0[r];
-                    a.1[r][0] += b.1[r][0];
-                    a.1[r][1] += b.1[r][1];
-                    a.1[r][2] += b.1[r][2];
-                    a.2[r] += b.2[r];
-                    a.3[r] += b.3[r];
-                }
-                a
-            },
-        );
+            }
+            InteriorColorStats {
+                diag: d,
+                rhs: b,
+                alpha_sum: asum,
+                alpha_cnt: acnt,
+            }
+        })
+        .collect();
+
+    let mut diag = vec![0.0_f64; n_reg];
+    let mut rhs = vec![[0.0_f64; 3]; n_reg];
+    let mut alpha_sum = vec![0.0_f64; n_reg];
+    let mut alpha_cnt = vec![0u32; n_reg];
+    for p in partials {
+        for r in 0..n_reg {
+            diag[r] += p.diag[r];
+            rhs[r][0] += p.rhs[r][0];
+            rhs[r][1] += p.rhs[r][1];
+            rhs[r][2] += p.rhs[r][2];
+            alpha_sum[r] += p.alpha_sum[r];
+            alpha_cnt[r] += p.alpha_cnt[r];
+        }
+    }
     InteriorColorStats {
         diag,
         rhs,
