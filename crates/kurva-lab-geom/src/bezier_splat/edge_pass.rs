@@ -10,7 +10,8 @@ use super::BezierSplatParams;
 use super::band::{BandInput, EdgeContrast, SplatScratch, extract_band_samples};
 use super::color_solve::{EdgeColorTerm, accumulate_edge_color_term};
 use super::math::{
-    approx_control_poly_len, de_casteljau_split, make_cubic, make_line_cubic, max_handle_chord_dist,
+    approx_control_poly_len, de_casteljau_split, make_cubic, make_line_cubic,
+    max_handle_chord_dist, mdl_cost,
 };
 use super::solver::{LmCtx, LmOutcome, run_lm_5x5_on_band};
 
@@ -113,15 +114,22 @@ fn handle_line_prim(
         );
     }
 
-    let promote_thresh = if pctx.stage.is_aa {
-        params.line_promote_rms_thresh
+    let should_promote = if params.use_mdl_decisions {
+        let n_eff = lm.weight_sum;
+        let mdl_line = mdl_cost(n_eff, lm.init_data_mse, 0.0, params.mdl_lambda);
+        let mdl_cubic = mdl_cost(n_eff, lm.final_data_mse, 4.0, params.mdl_lambda);
+        lm.improved && mdl_cubic < mdl_line
     } else {
-        params.line_promote_rms_thresh * 1.25
+        let promote_thresh = if pctx.stage.is_aa {
+            params.line_promote_rms_thresh
+        } else {
+            params.line_promote_rms_thresh * 1.25
+        };
+        lm.init_data_mse.sqrt() > promote_thresh
+            && lm.improved
+            && lm.final_data_mse <= lm.init_data_mse * 0.75
     };
-    if lm.init_data_mse.sqrt() > promote_thresh
-        && lm.improved
-        && lm.final_data_mse <= lm.init_data_mse * 0.75
-    {
+    if should_promote {
         *seg = EdgePrimitive::Cubic {
             curve: make_cubic(lm.cp),
             start_node,
@@ -149,7 +157,7 @@ fn evaluate_split_candidate(
     if !pctx.stage.allow_topology_ops
         || !params.enable_de_casteljau_split
         || chord < params.split_min_chord
-        || lm.final_data_mse.sqrt() <= split_thresh
+        || (!params.use_mdl_decisions && lm.final_data_mse.sqrt() <= split_thresh)
     {
         return None;
     }
@@ -197,7 +205,15 @@ fn evaluate_split_candidate(
         return None;
     }
     let split_mse = mse_sum / w_sum;
-    if split_mse > lm.final_data_mse * (1.0 - params.split_min_rel_gain) {
+    let accept_split = if params.use_mdl_decisions {
+        let n_single = lm.weight_sum;
+        let mdl_single = mdl_cost(n_single, lm.final_data_mse, 4.0, params.mdl_lambda);
+        let mdl_split = mdl_cost(n_single, split_mse, 10.0, params.mdl_lambda);
+        split_mse < lm.final_data_mse && mdl_split < mdl_single
+    } else {
+        split_mse <= lm.final_data_mse * (1.0 - params.split_min_rel_gain)
+    };
+    if !accept_split {
         return None;
     }
     Some(SplitProposal {

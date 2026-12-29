@@ -71,6 +71,11 @@ pub struct BezierSplatParams {
     // Phase 3: Sub-pixel junction relaxation
     pub enable_junction_relax: bool,
     pub junction_max_disp: f64,
+
+    // Phase 3 differentiators: MDL curve selection & analytic box-filter seam G1 coverage
+    pub use_mdl_decisions: bool,
+    pub mdl_lambda: f64,
+    pub use_box_filter_seam_g1: bool,
 }
 
 impl Default for BezierSplatParams {
@@ -100,15 +105,18 @@ impl Default for BezierSplatParams {
             split_min_chord: 9.0,
             split_rms_thresh: 0.22,
             split_min_rel_gain: 0.25,
-            // Opt-in: pixel-gated G1 reduces geometric regression (-0.92 -> -0.18..-0.44 dB on logo_aa)
-            // because smoothstep Oklab proxy still diverges slightly from rsvg-convert AA coverage.
-            enable_seam_g1: false,
+            // Testing analytic box-filter coverage proxy for G1 seam smoothing.
+            enable_seam_g1: true,
             seam_max_disp: 0.50,
             enable_joint_color: true,
             color_solve_rounds: 2,
 
             enable_junction_relax: true,
             junction_max_disp: 0.55,
+
+            use_mdl_decisions: true,
+            mdl_lambda: 0.5,
+            use_box_filter_seam_g1: true,
         }
     }
 }

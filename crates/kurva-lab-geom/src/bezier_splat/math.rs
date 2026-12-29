@@ -243,3 +243,50 @@ pub(super) fn solve_spd_2x2(h00: f64, h01: f64, h11: f64, b0: f64, b1: f64) -> O
         None
     }
 }
+
+/// BIC / Minimum Description Length objective over weighted narrow-band residuals.
+/// Lower is better. Guards against degenerate `n_eff <= 1` and non-finite MSE.
+#[inline]
+pub(super) fn mdl_cost(n_eff: f64, mse: f64, k_params: f64, lambda: f64) -> f64 {
+    // Variance floor corresponding to ~0.1 AA coverage quantization/model uncertainty (0.1² = 1e-2).
+    const MSE_FLOOR: f64 = 1e-2;
+    if n_eff <= 1.0 || !mse.is_finite() {
+        return f64::INFINITY;
+    }
+    n_eff * (mse.max(0.0) + MSE_FLOOR).ln() + lambda * k_params * n_eff.ln()
+}
+
+/// Analytic linear pixel-box coverage approximation oriented at edge angle metric `w_ang`.
+/// Models a unit `1×1` pixel footprint projected onto the curve normal: `half_w = 0.5 * w_ang`.
+#[inline]
+pub(super) fn box_filter_alpha(sd: f32, w_ang: f32) -> f32 {
+    let half_w = 0.5_f32 * w_ang.max(1.0_f32);
+    (0.5_f32 + 0.5_f32 * sd / half_w).clamp(0.0_f32, 1.0_f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mdl_cost_rewards_lower_mse_and_penalizes_extra_dof() {
+        let same_mse_line = mdl_cost(40.0, 0.04, 0.0, 0.5);
+        let same_mse_cubic = mdl_cost(40.0, 0.04, 4.0, 0.5);
+        assert!(same_mse_line < same_mse_cubic);
+
+        let better_mse_cubic = mdl_cost(40.0, 0.01, 4.0, 0.5);
+        assert!(better_mse_cubic < same_mse_line);
+
+        assert!(mdl_cost(0.5, 0.01, 4.0, 0.5).is_infinite());
+        assert!(mdl_cost(40.0, f64::NAN, 4.0, 0.5).is_infinite());
+    }
+
+    #[test]
+    fn box_filter_alpha_is_centered_monotonic_and_clamped() {
+        assert!((box_filter_alpha(0.0, 1.0) - 0.5).abs() < 1e-6);
+        assert_eq!(box_filter_alpha(-1.0, 1.0), 0.0);
+        assert_eq!(box_filter_alpha(1.0, 1.0), 1.0);
+        assert!(box_filter_alpha(0.25, 1.0) > box_filter_alpha(0.0, 1.0));
+        assert!(box_filter_alpha(-0.25, 1.0) < box_filter_alpha(0.0, 1.0));
+    }
+}
