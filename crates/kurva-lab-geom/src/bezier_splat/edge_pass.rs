@@ -290,7 +290,10 @@ fn handle_cubic_prim(
     scratch.band = band;
 }
 
-pub(super) fn resolve_effective_faces(edge: &SharedEdge, face_parent: &[i32]) -> Option<(i32, i32)> {
+pub(super) fn resolve_effective_faces(
+    edge: &SharedEdge,
+    face_parent: &[i32],
+) -> Option<(i32, i32)> {
     if !edge.is_border && edge.left_face >= 0 && edge.right_face >= 0 {
         return Some((edge.left_face, edge.right_face));
     }

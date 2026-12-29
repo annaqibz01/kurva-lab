@@ -242,6 +242,5 @@ pub(super) fn run_rag_merge(
     for &(u, v) in &pairs {
         rag.push_edge(st, &mut heap, u, v, Some(lam_fin));
     }
-    execute_rag_merges(&mut rag, st, &mut heap, lam_fin)
-        + merge_small_specks(&mut rag, st, min_px)
+    execute_rag_merges(&mut rag, st, &mut heap, lam_fin) + merge_small_specks(&mut rag, st, min_px)
 }
