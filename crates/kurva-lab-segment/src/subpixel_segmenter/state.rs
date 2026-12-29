@@ -1,7 +1,5 @@
 //! Core state, union-find redirect table, and 8/24-connected neighborhood rebuilds.
 
-use std::collections::HashSet;
-
 use kurva_lab_core::{Array2, Color4, NEIGHBORS8_I, NEIGHBORS8_J, Palette};
 
 use super::{INV_255_SP, NEIGHBORS24_I, NEIGHBORS24_J};
@@ -11,9 +9,9 @@ pub(super) struct SubSeg {
     pub num_pixels: usize,
     pub sum_color: [f32; 4],
     pub palette_idx: i32,
-    /// NOTE: Iteration order affects float summation slightly when summing boundary costs;
-    /// kept as `HashSet` here to preserve exact `v1.1`/v2 baseline outputs during refactor.
-    pub boundary_pixels: HashSet<usize>,
+    /// Kept sorted and deduplicated for deterministic floating-point summation
+    /// and cache-friendly slice iteration.
+    pub boundary_pixels: Vec<usize>,
     pub interior_count: usize,
     pub int_sum: [f32; 4],
     pub int_sum_sq: [f32; 4],
@@ -276,7 +274,7 @@ impl ExactSubPixelState {
                     }
                     let nk = nx as usize + ny as usize * w;
                     if self.map[nk] != sid {
-                        self.segs[sid as usize].boundary_pixels.insert(nk);
+                        self.segs[sid as usize].boundary_pixels.push(nk);
                         is_bnd = true;
                     }
                 }
@@ -297,9 +295,13 @@ impl ExactSubPixelState {
                         }
                     }
                 } else {
-                    s.boundary_pixels.insert(k);
+                    s.boundary_pixels.push(k);
                 }
             }
+        }
+        for s in &mut self.segs {
+            s.boundary_pixels.sort_unstable();
+            s.boundary_pixels.dedup();
         }
         if !use_pal {
             for s in &mut self.segs {

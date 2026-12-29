@@ -1,6 +1,7 @@
 //! Segment merge loops, core execution schedule, and palette snapping.
 
-use std::collections::HashSet;
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use kurva_lab_core::{Array2, Color4, Palette};
 
@@ -34,21 +35,42 @@ impl ExactSubPixelState {
         self.segs[src].num_pixels = 0;
         self.segs[src].interior_count = 0;
         let _ = self.compute_boundary_cost(img, pal, false, true, src, target as i32);
+        let tgt_bnd = std::mem::take(&mut self.segs[target].boundary_pixels);
         let src_bnd = std::mem::take(&mut self.segs[src].boundary_pixels);
-        for k in src_bnd {
-            let inserted = self.segs[target].boundary_pixels.insert(k);
-            if !inserted && self.is_interior(target as i32, k, self.use_24) {
-                let uc = img.data()[k];
-                let pf = [
-                    uc.d[0] as f32 * INV_255_SP,
-                    uc.d[1] as f32 * INV_255_SP,
-                    uc.d[2] as f32 * INV_255_SP,
-                    uc.d[3] as f32 * INV_255_SP,
-                ];
-                self.segs[target].add_interior_f(pf);
-                self.segs[target].boundary_pixels.remove(&k);
+        let mut merged = Vec::with_capacity(tgt_bnd.len() + src_bnd.len());
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < tgt_bnd.len() && j < src_bnd.len() {
+            match tgt_bnd[i].cmp(&src_bnd[j]) {
+                Ordering::Less => {
+                    merged.push(tgt_bnd[i]);
+                    i += 1;
+                }
+                Ordering::Greater => {
+                    merged.push(src_bnd[j]);
+                    j += 1;
+                }
+                Ordering::Equal => {
+                    let k = tgt_bnd[i];
+                    if self.is_interior(target as i32, k, self.use_24) {
+                        let uc = img.data()[k];
+                        let pf = [
+                            uc.d[0] as f32 * INV_255_SP,
+                            uc.d[1] as f32 * INV_255_SP,
+                            uc.d[2] as f32 * INV_255_SP,
+                            uc.d[3] as f32 * INV_255_SP,
+                        ];
+                        self.segs[target].add_interior_f(pf);
+                    } else {
+                        merged.push(k);
+                    }
+                    i += 1;
+                    j += 1;
+                }
             }
         }
+        merged.extend_from_slice(&tgt_bnd[i..]);
+        merged.extend_from_slice(&src_bnd[j..]);
+        self.segs[target].boundary_pixels = merged;
     }
 
     pub(super) fn compute_merge_metric(
@@ -74,7 +96,7 @@ impl ExactSubPixelState {
         max_target_px: usize,
         max_src_px: usize,
     ) -> usize {
-        let mut tested: HashSet<u64> = HashSet::new();
+        let mut tested: BTreeSet<u64> = BTreeSet::new();
         let mut bnd: Vec<usize> = Vec::new();
         let mut merges = 0usize;
         let n_seg = self.segs.len();
