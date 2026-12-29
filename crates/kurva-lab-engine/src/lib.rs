@@ -480,6 +480,20 @@ impl VectorEngine {
                 reg.color = col;
             }
         }
+        if !cfg.use_fixed_palette && cfg.is_aa && !self.vector_image.regions.is_empty() {
+            const DEDUP_OKLAB_MAX_DE: f32 = 0.015;
+            deduplicate_region_colors_oklab(&mut region_colors, seg_px, DEDUP_OKLAB_MAX_DE);
+            self.palette.clear();
+            for (reg, &col) in self
+                .vector_image
+                .regions
+                .iter_mut()
+                .zip(region_colors.iter())
+            {
+                reg.color = col;
+                reg.palette_idx = self.palette.add_or_get_index(col) as i32;
+            }
+        }
         tm.splat_ms = t_splat.elapsed().as_secs_f64() * 1000.0;
 
         materialize_to_vector_image(&graph, &mut self.vector_image);
@@ -643,6 +657,44 @@ impl VectorEngine {
     }
 }
 
+/// Deterministically merges perceptually identical region colors (`ΔE_oklab < max_de`)
+/// into the largest-area canonical seed color in `(area desc, index asc)` order.
+fn deduplicate_region_colors_oklab(colors: &mut [Color4<u8>], areas: &[usize], max_de: f32) {
+    if colors.len() < 2 || max_de <= 0.0 {
+        return;
+    }
+    let mut order: Vec<usize> = (0..colors.len()).collect();
+    order.sort_by(|&a, &b| {
+        let aa = areas.get(a).copied().unwrap_or(0);
+        let ab = areas.get(b).copied().unwrap_or(0);
+        ab.cmp(&aa).then_with(|| a.cmp(&b))
+    });
+
+    let max_de_sq = max_de * max_de;
+    let mut seeds: Vec<(Color4<u8>, [f32; 4])> = Vec::new();
+    for idx in order {
+        let col = colors[idx];
+        let lab = kurva_lab_core::oklab::bgra_u8_to_oklaba_f32(col);
+        let mut matched: Option<Color4<u8>> = None;
+        let mut best_d2 = max_de_sq;
+        for &(seed_col, seed_lab) in &seeds {
+            if (lab[3] - seed_lab[3]).abs() > 0.02 {
+                continue;
+            }
+            let d2 = kurva_lab_core::oklab::oklaba_dist_sq_f32(lab, seed_lab);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                matched = Some(seed_col);
+            }
+        }
+        if let Some(canon) = matched {
+            colors[idx] = canon;
+        } else {
+            seeds.push((col, lab));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -667,5 +719,22 @@ mod tests {
         let svg = eng.export_svg_string();
         assert!(svg.starts_with("<?xml"));
         assert!(svg.contains("</svg>"));
+    }
+
+    #[test]
+    fn dedup_merges_one_rgb_duplicates_and_keeps_distinct_colors() {
+        let mut colors = vec![
+            Color4::new(40, 35, 37, 255),    // #252328 (largest black)
+            Color4::new(39, 35, 38, 255),    // #262327 (±1 RGB duplicate)
+            Color4::new(39, 35, 37, 255),    // #252327 (±1 RGB duplicate)
+            Color4::new(45, 122, 238, 255),  // orange
+            Color4::new(200, 232, 255, 255), // cream
+        ];
+        let areas = [5000usize, 800, 300, 4000, 9000];
+        deduplicate_region_colors_oklab(&mut colors, &areas, 0.015);
+        assert_eq!(colors[0], colors[1]);
+        assert_eq!(colors[0], colors[2]);
+        assert_ne!(colors[0], colors[3]);
+        assert_ne!(colors[3], colors[4]);
     }
 }

@@ -156,13 +156,24 @@ pub fn run_single_image(args: &[String]) {
     apply_exporter_flags(&mut engine, cfg.engine_mode, cfg.stroke);
     engine.exporter_settings.enable_gradients = cfg.gradients;
     let (used_preset, used_fixed, used_k, used_aa) = if cfg.is_auto {
-        let cls = engine.run_auto(&ext, cfg.detail_override);
-        (
-            cls.preset_code(),
-            cls.use_fixed_palette,
-            cls.palette_num_colors,
-            cls.is_anti_aliased(),
-        )
+        if cfg.use_fixed {
+            let mut cls = engine.classify(&ext);
+            if let Some(d) = cfg.detail_override {
+                cls.quality = d;
+            }
+            let preset = cls.preset_code();
+            let aa = cls.is_anti_aliased();
+            engine.run_pipeline_with_preset(true, cfg.num_colors, aa, preset, true);
+            (preset, true, cfg.num_colors, aa)
+        } else {
+            let cls = engine.run_auto(&ext, cfg.detail_override);
+            (
+                cls.preset_code(),
+                cls.use_fixed_palette,
+                cls.palette_num_colors,
+                cls.is_anti_aliased(),
+            )
+        }
     } else {
         engine.run_pipeline_with_preset(
             cfg.use_fixed,

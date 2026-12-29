@@ -270,6 +270,48 @@ pub(super) fn merge_smooth_cubics_graph(graph: &mut VectorGraph, params: &Bezier
     }
 }
 
+/// Projects consecutive smooth `Cubic` handles onto a shared handle-length-weighted tangent
+/// (`0.0°` kink) while leaving sharp corners (`dot < params.strict_g1_cos_min`) untouched.
+pub(super) fn enforce_strict_g1_graph(graph: &mut VectorGraph, params: &BezierSplatParams) {
+    if !params.enable_strict_g1 {
+        return;
+    }
+    for edge in &mut graph.edges {
+        let m = edge.fitted_segments.len();
+        for i in 0..m.saturating_sub(1) {
+            let (left, right) = edge.fitted_segments.split_at_mut(i + 1);
+            if let (
+                EdgePrimitive::Cubic { curve: c1, .. },
+                EdgePrimitive::Cubic { curve: c2, .. },
+            ) = (&mut left[i], &mut right[0])
+            {
+                let v1 = c1.cp[3].sub(c1.cp[2]);
+                let v2 = c2.cp[1].sub(c2.cp[0]);
+                let l1 = v1.norm();
+                let l2 = v2.norm();
+                if l1 <= 1e-6 || l2 <= 1e-6 {
+                    continue;
+                }
+                let u1 = v1.scale(1.0 / l1);
+                let u2 = v2.scale(1.0 / l2);
+                if u1.dot(u2) < params.strict_g1_cos_min {
+                    continue;
+                }
+                let sum = Vec2::new(u1.x * l1 + u2.x * l2, u1.y * l1 + u2.y * l2);
+                let sl = sum.norm();
+                if sl <= 1e-9 {
+                    continue;
+                }
+                let t = sum.scale(1.0 / sl);
+                c1.cp[2] = Vec2::new(c1.cp[3].x - t.x * l1, c1.cp[3].y - t.y * l1);
+                c2.cp[1] = Vec2::new(c2.cp[0].x + t.x * l2, c2.cp[0].y + t.y * l2);
+                c1.get_coefficients();
+                c2.get_coefficients();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,5 +433,89 @@ mod tests {
         ]);
         merge_smooth_cubics_graph(&mut g, &BezierSplatParams::default());
         assert_eq!(g.edges[0].fitted_segments.len(), 2);
+    }
+
+    #[test]
+    fn strict_g1_aligns_gentle_kink_to_zero_deg() {
+        let ang = 12.0_f64.to_radians();
+        let c1 = make_cubic([
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(20.0, 0.0),
+            Vec2::new(30.0, 0.0),
+        ]);
+        let c2 = make_cubic([
+            Vec2::new(30.0, 0.0),
+            Vec2::new(30.0 + 10.0 * ang.cos(), 10.0 * ang.sin()),
+            Vec2::new(50.0, 12.0),
+            Vec2::new(60.0, 15.0),
+        ]);
+        let mut g = make_edge(vec![
+            EdgePrimitive::Cubic {
+                curve: c1,
+                start_node: NodeId(0),
+                end_node: NodeId(1),
+            },
+            EdgePrimitive::Cubic {
+                curve: c2,
+                start_node: NodeId(1),
+                end_node: NodeId(2),
+            },
+        ]);
+        enforce_strict_g1_graph(&mut g, &BezierSplatParams::default());
+        if let (EdgePrimitive::Cubic { curve: a, .. }, EdgePrimitive::Cubic { curve: b, .. }) = (
+            &g.edges[0].fitted_segments[0],
+            &g.edges[0].fitted_segments[1],
+        ) {
+            let u1 = unit_vec(a.cp[3].sub(a.cp[2])).unwrap();
+            let u2 = unit_vec(b.cp[1].sub(b.cp[0])).unwrap();
+            let dot = u1.dot(u2).clamp(-1.0, 1.0);
+            assert!(
+                dot.acos().to_degrees() < 0.01,
+                "expected G1 kink < 0.01 deg, got {}",
+                dot.acos().to_degrees()
+            );
+        } else {
+            panic!("expected two Cubic primitives");
+        }
+    }
+
+    #[test]
+    fn strict_g1_preserves_sharp_corner() {
+        let c1 = make_cubic([
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(20.0, 0.0),
+            Vec2::new(30.0, 0.0),
+        ]);
+        let c2 = make_cubic([
+            Vec2::new(30.0, 0.0),
+            Vec2::new(30.0, 10.0),
+            Vec2::new(30.0, 20.0),
+            Vec2::new(30.0, 30.0),
+        ]);
+        let mut g = make_edge(vec![
+            EdgePrimitive::Cubic {
+                curve: c1,
+                start_node: NodeId(0),
+                end_node: NodeId(1),
+            },
+            EdgePrimitive::Cubic {
+                curve: c2,
+                start_node: NodeId(1),
+                end_node: NodeId(2),
+            },
+        ]);
+        enforce_strict_g1_graph(&mut g, &BezierSplatParams::default());
+        if let (EdgePrimitive::Cubic { curve: a, .. }, EdgePrimitive::Cubic { curve: b, .. }) = (
+            &g.edges[0].fitted_segments[0],
+            &g.edges[0].fitted_segments[1],
+        ) {
+            let u1 = unit_vec(a.cp[3].sub(a.cp[2])).unwrap();
+            let u2 = unit_vec(b.cp[1].sub(b.cp[0])).unwrap();
+            assert!(u1.dot(u2).abs() < 1e-6, "sharp corner must stay 90 deg");
+        } else {
+            panic!("expected two Cubic primitives");
+        }
     }
 }
