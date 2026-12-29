@@ -162,6 +162,15 @@ impl EdgeImage {
         self.edge_data.reset(w, h);
         self.adaptive_weights.resize(w * h, 1.0_f32);
         let data = src.data();
+        let oklab_buf: Vec<[f32; 4]> = if w * h >= 32_768 {
+            data.par_iter()
+                .map(|&px| oklab::bgra_u8_to_oklaba_f32(px))
+                .collect()
+        } else {
+            data.iter()
+                .map(|&px| oklab::bgra_u8_to_oklaba_f32(px))
+                .collect()
+        };
         let out_u8 = self.edge_data.data_mut();
         let out_w = &mut self.adaptive_weights;
 
@@ -182,11 +191,11 @@ impl EdgeImage {
                 } else {
                     x.saturating_sub(1)
                 };
-                let c = oklab::bgra_u8_to_oklaba_f32(data[row + x]);
-                let d1 = oklab::oklaba_dist_sq_f32(c, oklab::bgra_u8_to_oklaba_f32(data[row1 + x]));
-                let d2 = oklab::oklaba_dist_sq_f32(c, oklab::bgra_u8_to_oklaba_f32(data[row2 + x]));
-                let d3 = oklab::oklaba_dist_sq_f32(c, oklab::bgra_u8_to_oklaba_f32(data[row + x1]));
-                let d4 = oklab::oklaba_dist_sq_f32(c, oklab::bgra_u8_to_oklaba_f32(data[row + x2]));
+                let c = oklab_buf[row + x];
+                let d1 = oklab::oklaba_dist_sq_f32(c, oklab_buf[row1 + x]);
+                let d2 = oklab::oklaba_dist_sq_f32(c, oklab_buf[row2 + x]);
+                let d3 = oklab::oklaba_dist_sq_f32(c, oklab_buf[row + x1]);
+                let d4 = oklab::oklaba_dist_sq_f32(c, oklab_buf[row + x2]);
                 let de = d1.max(d2).max(d3).max(d4).sqrt();
                 let r = de * inv_denom;
                 w_row[x] = (1.0_f32 / (1.0_f32 + r * r)).clamp(floor, 1.0_f32);
@@ -201,11 +210,7 @@ impl EdgeImage {
                 .enumerate()
                 .for_each(|(y, (u8_row, w_row))| compute_row(y, u8_row, w_row));
         } else {
-            for (y, (u8_row, w_row)) in out_u8
-                .chunks_mut(w)
-                .zip(out_w.chunks_mut(w))
-                .enumerate()
-            {
+            for (y, (u8_row, w_row)) in out_u8.chunks_mut(w).zip(out_w.chunks_mut(w)).enumerate() {
                 compute_row(y, u8_row, w_row);
             }
         }
@@ -419,5 +424,46 @@ impl ColorHistogram {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noise_sigma_is_zero_on_flat_image_and_positive_on_noisy_image() {
+        let flat = Array2::from_val(32, 32, Color4::new(120, 140, 160, 255));
+        assert_eq!(estimate_noise_sigma_oklab(&flat), 0.0);
+
+        let mut noisy = Array2::from_val(32, 32, Color4::new(120, 140, 160, 255));
+        for y in 0..32 {
+            for x in 0..32 {
+                let delta = if (x + y) % 2 == 0 { 12i16 } else { -12i16 };
+                let p = noisy.get_mut(x, y);
+                p.d[0] = (p.d[0] as i16 + delta).clamp(0, 255) as u8;
+                p.d[1] = (p.d[1] as i16 + delta).clamp(0, 255) as u8;
+                p.d[2] = (p.d[2] as i16 + delta).clamp(0, 255) as u8;
+            }
+        }
+        let sigma = estimate_noise_sigma_oklab(&noisy);
+        assert!(sigma > 0.01, "expected positive noise sigma, got {sigma}");
+    }
+
+    #[test]
+    fn adaptive_edge_weights_separate_flat_interior_from_hard_edge() {
+        let mut img = Array2::from_val(32, 32, Color4::new(0, 0, 0, 255));
+        for y in 0..32 {
+            for x in 16..32 {
+                *img.get_mut(x, y) = Color4::new(255, 255, 255, 255);
+            }
+        }
+        let mut edge = EdgeImage::default();
+        let sigma = edge.update_oklab_adaptive(&img);
+        assert!(sigma < 0.004, "step edge should stay clean: {sigma}");
+        let w_flat = edge.get_edge_weight(img.index_of(4, 16));
+        let w_edge = edge.get_edge_weight(img.index_of(15, 16));
+        assert!((w_flat - 1.0).abs() < 1e-5, "flat weight={w_flat}");
+        assert!(w_edge < 0.01, "hard edge weight={w_edge}");
     }
 }
