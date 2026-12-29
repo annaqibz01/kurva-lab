@@ -11,6 +11,8 @@ pub(super) struct ExactSegState {
     pub cnt: Vec<usize>,
     pub sum: Vec<[f32; 4]>,
     pub redir_dirty: bool,
+    pub did_swap: bool,
+    dfs_stack: Vec<(usize, usize, usize)>,
 }
 
 impl ExactSegState {
@@ -29,6 +31,8 @@ impl ExactSegState {
             cnt: vec![0; sz],
             sum: vec![[0.0; 4]; sz],
             redir_dirty: false,
+            did_swap: false,
+            dfs_stack: Vec::with_capacity(1024),
         }
     }
 
@@ -66,11 +70,67 @@ impl ExactSegState {
         self.redir_dirty = false;
     }
 
+    /// Cache-linear compaction and statistics recompute when only merges occurred
+    /// (connected components cannot split without pixel swaps).
+    pub(super) fn update_statistics_no_split(&mut self, colors: &[[f32; 4]]) {
+        self.flush_redirects();
+        let n = self.w * self.h;
+        let old_sz = (self.max_id + 1).max(0) as usize;
+        let mut remap = vec![-1i32; old_sz];
+        let mut new_id = 0i32;
+        for v in self.map.iter_mut().take(n) {
+            let id = *v;
+            if id < 0 || id as usize >= old_sz {
+                continue;
+            }
+            let r = &mut remap[id as usize];
+            if *r < 0 {
+                *r = new_id;
+                new_id += 1;
+            }
+            *v = *r;
+        }
+        self.reset_stats_from_map(colors, new_id);
+        self.did_swap = false;
+    }
+
+    fn reset_stats_from_map(&mut self, colors: &[[f32; 4]], new_id: i32, invert_map: bool) {
+        let n = self.w * self.h;
+        self.max_id = new_id - 1;
+        let sz = new_id.max(0) as usize;
+        self.redir.clear();
+        self.redir.extend(0..sz as i32);
+        self.redir_dirty = false;
+        self.cnt.clear();
+        self.cnt.resize(sz, 0);
+        self.sum.clear();
+        self.sum.resize(sz, [0.0; 4]);
+        for (k, slot) in self.map.iter_mut().enumerate().take(n) {
+            let id = if invert_map {
+                let v = !*slot;
+                *slot = v;
+                v
+            } else {
+                *slot
+            };
+            if id < 0 || id as usize >= sz {
+                continue;
+            }
+            let sid = id as usize;
+            self.cnt[sid] += 1;
+            let px = colors[k];
+            let s = &mut self.sum[sid];
+            s[0] += px[0];
+            s[1] += px[1];
+            s[2] += px[2];
+            s[3] += px[3];
+        }
+    }
+
     pub(super) fn update_statistics(&mut self, colors: &[[f32; 4]]) {
         self.flush_redirects();
         let (w, h) = (self.w, self.h);
-        let n = w * h;
-        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(1024);
+        let mut stack = std::mem::take(&mut self.dfs_stack);
         let mut new_id = 0i32;
         for y in 0..h {
             let row = y * w;
@@ -104,31 +164,9 @@ impl ExactSegState {
                 }
             }
         }
-        for v in &mut self.map {
-            *v = !*v;
-        }
-        self.max_id = new_id - 1;
-        let sz = new_id.max(0) as usize;
-        self.redir.clear();
-        self.redir.extend(0..sz as i32);
-        self.redir_dirty = false;
-        self.cnt.clear();
-        self.cnt.resize(sz, 0);
-        self.sum.clear();
-        self.sum.resize(sz, [0.0; 4]);
-        for (k, &id) in self.map.iter().enumerate().take(n) {
-            if id < 0 || id as usize >= sz {
-                continue;
-            }
-            let sid = id as usize;
-            self.cnt[sid] += 1;
-            let px = colors[k];
-            let s = &mut self.sum[sid];
-            s[0] += px[0];
-            s[1] += px[1];
-            s[2] += px[2];
-            s[3] += px[3];
-        }
+        self.dfs_stack = stack;
+        self.reset_stats_from_map(colors, new_id, true);
+        self.did_swap = false;
     }
 
     pub(super) fn merge_segments(&mut self, s1: usize, s2: usize) {
@@ -144,6 +182,7 @@ impl ExactSegState {
 
     pub(super) fn swap_pixel(&mut self, colors: &[[f32; 4]], k: usize, from: usize, to: usize) {
         self.map[k] = to as i32;
+        self.did_swap = true;
         let px = colors[k];
         self.cnt[to] += 1;
         self.cnt[from] = self.cnt[from].saturating_sub(1);
@@ -169,6 +208,7 @@ impl ExactSegState {
                     palette_idx: -1,
                     x_min: self.w,
                     y_min: self.h,
+                    pixels: Vec::with_capacity(self.cnt[id]),
                     ..PixelSegment::default()
                 };
                 if self.cnt[id] > 0 {

@@ -113,6 +113,14 @@ impl RagGraph {
 fn build_rag_adjacency(st: &ExactSegState, n_seg: usize) -> (Vec<(usize, usize)>, Vec<Vec<usize>>) {
     let (w, h) = (st.w, st.h);
     let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut last_pair = (usize::MAX, usize::MAX);
+    let mut push_pair = |au: usize, bu: usize| {
+        let p = if au < bu { (au, bu) } else { (bu, au) };
+        if p != last_pair {
+            pairs.push(p);
+            last_pair = p;
+        }
+    };
     for y in 0..h {
         let row = y * w;
         let has_down = y + 1 < h;
@@ -126,15 +134,13 @@ fn build_rag_adjacency(st: &ExactSegState, n_seg: usize) -> (Vec<(usize, usize)>
             if x + 1 < w {
                 let b = st.map[k + 1];
                 if b >= 0 && (b as usize) < n_seg && b != a {
-                    let bu = b as usize;
-                    pairs.push(if au < bu { (au, bu) } else { (bu, au) });
+                    push_pair(au, b as usize);
                 }
             }
             if has_down {
                 let b = st.map[k + w];
                 if b >= 0 && (b as usize) < n_seg && b != a {
-                    let bu = b as usize;
-                    pairs.push(if au < bu { (au, bu) } else { (bu, au) });
+                    push_pair(au, b as usize);
                 }
             }
         }
@@ -155,7 +161,8 @@ fn execute_rag_merges(
     st: &mut ExactSegState,
     heap: &mut BinaryHeap<RagEdge>,
     lam_fin: f32,
-) {
+) -> usize {
+    let mut merges = 0usize;
     while let Some(edge) = heap.pop() {
         if edge.cost >= lam_fin {
             break;
@@ -168,17 +175,20 @@ fn execute_rag_merges(
             continue;
         }
         let keep = rag.absorb(st, edge.u, edge.v);
+        merges += 1;
         let nbs: Vec<usize> = rag.adj[keep].clone();
         for nb in nbs {
             rag.push_edge(st, heap, keep, nb, Some(lam_fin));
         }
     }
+    merges
 }
 
-fn merge_small_specks(rag: &mut RagGraph, st: &mut ExactSegState, min_px: usize) {
+fn merge_small_specks(rag: &mut RagGraph, st: &mut ExactSegState, min_px: usize) -> usize {
     if min_px == 0 {
-        return;
+        return 0;
     }
+    let mut merges = 0usize;
     let mut specks = BinaryHeap::new();
     for (u, &is_alive) in rag.alive.iter().enumerate() {
         if is_alive && st.cnt[u] < min_px {
@@ -197,6 +207,7 @@ fn merge_small_specks(rag: &mut RagGraph, st: &mut ExactSegState, min_px: usize)
             continue;
         }
         let keep = rag.absorb(st, edge.u, edge.v);
+        merges += 1;
         if st.cnt[keep] < min_px {
             let nbs: Vec<usize> = rag.adj[keep].clone();
             for nb in nbs {
@@ -204,6 +215,7 @@ fn merge_small_specks(rag: &mut RagGraph, st: &mut ExactSegState, min_px: usize)
             }
         }
     }
+    merges
 }
 
 /// Global priority-queue Region Adjacency Graph (RAG) merge in Oklab space.
@@ -213,10 +225,10 @@ pub(super) fn run_rag_merge(
     min_px: usize,
     spw: f32,
     spp: f32,
-) {
+) -> usize {
     let n_seg = (st.max_id + 1).max(0) as usize;
     if n_seg <= 1 {
-        return;
+        return 0;
     }
     let (pairs, adj) = build_rag_adjacency(st, n_seg);
     let mut rag = RagGraph {
@@ -230,6 +242,6 @@ pub(super) fn run_rag_merge(
     for &(u, v) in &pairs {
         rag.push_edge(st, &mut heap, u, v, Some(lam_fin));
     }
-    execute_rag_merges(&mut rag, st, &mut heap, lam_fin);
-    merge_small_specks(&mut rag, st, min_px);
+    execute_rag_merges(&mut rag, st, &mut heap, lam_fin)
+        + merge_small_specks(&mut rag, st, min_px)
 }
