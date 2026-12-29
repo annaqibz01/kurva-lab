@@ -554,10 +554,7 @@ fn joint_color_solve_preserves_signed_oklab_chroma_for_green() {
             *seg_map.map.get_mut(x, y) = if is_r { 1 } else { 0 };
         }
     }
-    let mut colors = [
-        Color4::new(20, 200, 20, 255),
-        Color4::new(200, 20, 20, 255),
-    ];
+    let mut colors = [Color4::new(20, 200, 20, 255), Color4::new(200, 20, 20, 255)];
     let orig_ok: Vec<[f32; 4]> = colors
         .iter()
         .map(|&c| oklab::bgra_u8_to_oklaba_f32(c))
