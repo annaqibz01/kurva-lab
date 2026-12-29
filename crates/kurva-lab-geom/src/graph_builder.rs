@@ -731,14 +731,18 @@ pub fn sync_positions_to_vector_image(graph: &VectorGraph, vi: &mut VectorImage)
     }
 }
 
-/// Copies smoothed node positions and corner flags back from `graph` into `vi`.
+/// Copies smoothed/split node positions and corner flags back from `graph` into `vi`.
+/// Resizes `vi.nodes` if adaptive subdivision appended new midpoint nodes.
 pub fn sync_nodes_to_vector_image(graph: &VectorGraph, vi: &mut VectorImage) {
-    if vi.nodes.len() == graph.nodes.len() {
-        for (dst, src) in vi.nodes.iter_mut().zip(graph.nodes.iter()) {
-            dst.pos = src.pos;
-            dst.node_type = src.node_type;
-            dst.flags = src.flags;
-        }
+    if vi.nodes.len() != graph.nodes.len() {
+        vi.nodes
+            .resize_with(graph.nodes.len(), kurva_lab_core::Node::new);
+    }
+    for (dst, src) in vi.nodes.iter_mut().zip(graph.nodes.iter()) {
+        dst.pos = src.pos;
+        dst.init_pos = src.init_pos;
+        dst.node_type = src.node_type;
+        dst.flags = src.flags;
     }
     vi.update_all_areas();
 }
@@ -1208,5 +1212,37 @@ mod tests {
         assert_eq!(graph.face_parent, vec![-1, 0, 0]);
         assert!(graph.face_loops[1].is_hole);
         assert!(graph.face_loops[2].is_hole);
+    }
+
+    #[test]
+    fn materialize_resizes_vi_nodes_after_split() {
+        let mut vi = VectorImage {
+            width: 10,
+            height: 10,
+            nodes: vec![
+                make_node(0.0, 0.0, 3),
+                make_node(10.0, 0.0, 3),
+                make_node(10.0, 10.0, 3),
+                make_node(0.0, 10.0, 3),
+            ],
+            regions: vec![Region {
+                id: 0,
+                area: 100.0,
+                node_indices: vec![0, 1, 2, 3],
+                contour_elements: vec![make_ce(-1); 4],
+                ..Region::default()
+            }],
+            ..VectorImage::default()
+        };
+        let mut graph = build_vector_graph(&vi, &[100]);
+        // Simulate adaptive subdivision appending a midpoint node.
+        graph.nodes.push(make_node(5.0, 0.0, 0));
+        graph.nodes[1].pos = Vec2::new(9.5, 0.25);
+
+        materialize_to_vector_image(&graph, &mut vi);
+
+        assert_eq!(vi.nodes.len(), graph.nodes.len());
+        assert_eq!(vi.nodes[4].pos, Vec2::new(5.0, 0.0));
+        assert_eq!(vi.nodes[1].pos, Vec2::new(9.5, 0.25));
     }
 }
