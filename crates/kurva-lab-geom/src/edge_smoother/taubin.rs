@@ -30,6 +30,27 @@ impl Default for TaubinParams {
     }
 }
 
+impl TaubinParams {
+    /// Scales Taubin fairing iterations and radial clamp gently by canvas resolution
+    /// while keeping corners and endpoints strictly pinned.
+    pub fn for_canvas(width: usize, height: usize) -> Self {
+        let min_dim = width.min(height);
+        let (iterations, max_disp) = if min_dim <= 256 {
+            (2, 0.65)
+        } else if min_dim <= 768 {
+            (4, 0.80)
+        } else {
+            (6, 1.00)
+        };
+        Self {
+            iterations,
+            lambda: 0.35,
+            mu: -0.37,
+            max_disp,
+        }
+    }
+}
+
 #[inline]
 fn update_chain_node(
     graph: &mut VectorGraph,
