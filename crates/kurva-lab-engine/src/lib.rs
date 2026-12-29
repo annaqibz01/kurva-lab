@@ -8,7 +8,7 @@ use kurva_lab_color::{
 };
 use kurva_lab_core::{
     Array2, Color4, ExporterSettings, Palette, PresetParams, VectorGraph, VectorImage,
-    VmVectorizationSettings, reset_my_prng_vm,
+    VmVectorizationSettings, preset_v2, reset_my_prng_vm,
 };
 use kurva_lab_export::{export_ai, export_dxf, export_eps, export_pdf, export_svg};
 use kurva_lab_geom::{
@@ -111,6 +111,44 @@ impl VectorEngine {
         ContourSmootherParams,
         BezierFitterParams,
     ) {
+        if self.engine_mode == EngineMode::VectorGraphV2 {
+            let pv = preset_v2(code);
+            self.palette_finder.cost_per_color = pv.palette.cost_per_color;
+            self.palette_finder.use_16_hist_bins = pv.palette.use_16_hist_bins;
+            self.palette_finder.use_26_connected_peaks = pv.palette.use_26_connected_peaks;
+            let seg = PixelSegmenterParams {
+                max_iterations: pv.pixel_seg.max_iterations,
+                lambda_pre: pv.pixel_seg.lambda_pre,
+                lambda_initial: pv.pixel_seg.lambda_initial,
+                lambda_final: pv.pixel_seg.lambda_final,
+                min_num_pixels: pv.pixel_seg.min_num_pixels,
+                num_iter_btwn_renum: pv.pixel_seg.num_iter_btwn_renum,
+                rise_fraction: pv.pixel_seg.rise_fraction,
+                size_penalty_weight: pv.pixel_seg.size_penalty_weight,
+                size_penalty_power: pv.pixel_seg.size_penalty_power,
+                use_over_seg_diag_extr: pv.pixel_seg.use_over_seg_diag_extr,
+            };
+            let sub = SubPixelSegmenterParams {
+                lambda_f: pv.subpixel.lambda_f,
+                beach_lambda_f: pv.subpixel.beach_lambda_f,
+                color_cluster_margin: pv.subpixel.color_cluster_margin,
+                use_connected_24_iter: pv.subpixel.use_connected_24_iter,
+                max_iter: pv.subpixel.max_iter,
+                self_weight_eps: pv.subpixel.self_weight_eps,
+                self_weight_penalty_low: pv.subpixel.self_weight_penalty_low,
+                self_weight_penalty_high: pv.subpixel.self_weight_penalty_high,
+                use_clean_v2_shadow: true,
+            };
+            let smooth = ContourSmootherParams::default();
+            let bez = BezierFitterParams {
+                max_iterations: pv.bezier.max_iterations,
+                stat_thresh_initial: pv.bezier.stat_thresh_initial,
+                stat_thresh_final: pv.bezier.stat_thresh_final,
+                ramp_fraction: pv.bezier.ramp_fraction,
+            };
+            return (seg, sub, smooth, bez);
+        }
+
         let p = PresetParams::from_code(code);
         self.palette_finder.cost_per_color = p.get_f64(
             "PaletteFinder::cost_per_color",

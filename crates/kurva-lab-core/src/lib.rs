@@ -5,6 +5,7 @@ pub mod linalg;
 pub mod math;
 pub mod oklab;
 pub mod presets;
+pub mod presets_v2;
 pub mod settings;
 pub mod simd;
 pub mod types;
@@ -19,5 +20,6 @@ pub use math::{
     reset_my_prng_vm,
 };
 pub use presets::{EP_PRESETS, PresetParams};
+pub use presets_v2::{PresetV2, preset_v2};
 pub use settings::*;
 pub use types::*;
