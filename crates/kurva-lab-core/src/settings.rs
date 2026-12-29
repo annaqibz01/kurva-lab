@@ -169,10 +169,28 @@ pub struct ExporterSettings {
     /// Hint for adaptive stroke mode (`stroke_width <= 0.0`): when `false`,
     /// skip automatic seam-sealing strokes on low-complexity sharp assets.
     pub allow_adaptive_stroke: bool,
+    /// Single geometric error budget (pixels) governing SVG collinearity demotion.
+    /// Defaults to `0.02` px; use [`geom_err_budget_for_detail`] for `Low`/`Med`/`High` tiers.
+    pub max_geom_err_px: f64,
 }
 
 /// Legacy seam-sealing stroke width (`3/32 px = 0.09375`) matching `v1.1` / `vector-machine-re`.
 pub const LEGACY_SEAM_STROKE_PX: f64 = 3.0 / 32.0;
+
+/// Single geometric error budgets (pixels) by detail tier (`High`, `Medium`, `Low`).
+pub const GEOM_ERR_HIGH_PX: f64 = 0.015;
+pub const GEOM_ERR_MED_PX: f64 = 0.035;
+pub const GEOM_ERR_LOW_PX: f64 = 0.075;
+
+/// Maps detail tier (`0 = Low`, `1 = Medium`, `2+ = High`) to its geometric error budget in pixels.
+#[inline]
+pub fn geom_err_budget_for_detail(detail_code: usize) -> f64 {
+    match detail_code {
+        0 => GEOM_ERR_LOW_PX,
+        1 => GEOM_ERR_MED_PX,
+        _ => GEOM_ERR_HIGH_PX,
+    }
+}
 
 impl Default for ExporterSettings {
     fn default() -> Self {
@@ -186,6 +204,7 @@ impl Default for ExporterSettings {
             stroke_width: LEGACY_SEAM_STROKE_PX,
             stroke_round_join: false,
             allow_adaptive_stroke: true,
+            max_geom_err_px: 0.02,
         }
     }
 }
@@ -219,5 +238,18 @@ impl Default for Configuration {
             seg_cluster_flag: 1,
             image_type_code: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geom_err_budget_is_strictly_monotonic_by_detail() {
+        let low = geom_err_budget_for_detail(0);
+        let med = geom_err_budget_for_detail(1);
+        let high = geom_err_budget_for_detail(2);
+        assert!(high > 0.0 && high < med && med < low);
     }
 }

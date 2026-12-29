@@ -95,12 +95,14 @@ pub fn export_svg(
                 "\n<path fill=\"#{rgb}\"{stroke_attrs} opacity=\"{op}\" d=\""
             );
             // Solid underlayer: do not cut compound holes inside parent shapes.
-            emit_region_path(vi, rid, false, &mut out);
+            let tol_sq = settings.max_geom_err_px * settings.max_geom_err_px;
+            emit_region_path(vi, rid, false, tol_sq, &mut out);
             out.push_str("Z\" />");
         }
         out.push_str("\n</g>");
     } else {
         let use_compound = settings.cake_stack_mode == 1 || settings.cake_stack_mode == 2;
+        let tol_sq = settings.max_geom_err_px * settings.max_geom_err_px;
         let groups = group_regions_by_color(vi, settings, 10);
         for (color, region_ids) in groups {
             let _ = write!(out, "\n<g id=\"#{}\">", hex_rgba(color));
@@ -116,7 +118,7 @@ pub fn export_svg(
                     out,
                     "\n<path fill=\"#{rgb}\"{stroke_attrs} opacity=\"{op}\" d=\""
                 );
-                emit_region_path(vi, rid, use_compound, &mut out);
+                emit_region_path(vi, rid, use_compound, tol_sq, &mut out);
                 out.push_str("Z\" />");
             }
             out.push_str("\n</g>");
@@ -126,13 +128,19 @@ pub fn export_svg(
     out
 }
 
-fn emit_region_path(vi: &VectorImage, rid: usize, use_compound: bool, out: &mut String) {
+fn emit_region_path(
+    vi: &VectorImage,
+    rid: usize,
+    use_compound: bool,
+    tol_sq: f64,
+    out: &mut String,
+) {
     let reg = &vi.regions[rid];
-    write_curve_refs(vi, &reg.curve_refs, false, out);
+    write_curve_refs(vi, &reg.curve_refs, false, tol_sq, out);
     if use_compound {
         for &ch in &reg.children {
             if let Some(child_reg) = vi.regions.get(ch) {
-                write_curve_refs(vi, &child_reg.curve_refs, true, out);
+                write_curve_refs(vi, &child_reg.curve_refs, true, tol_sq, out);
             }
         }
     }
@@ -234,10 +242,15 @@ impl PathCursor {
         self.cy = ty;
     }
 
-    fn curve_to(&mut self, out: &mut String, cp: &[Vec2<f64>; 4], is_move: bool) {
-        const COLLINEAR_TOL_SQ: f64 = 0.02 * 0.02;
-        if point_to_line_dist_sq(cp[1], cp[0], cp[3]) <= COLLINEAR_TOL_SQ
-            && point_to_line_dist_sq(cp[2], cp[0], cp[3]) <= COLLINEAR_TOL_SQ
+    fn curve_to(
+        &mut self,
+        out: &mut String,
+        cp: &[Vec2<f64>; 4],
+        collinear_tol_sq: f64,
+        is_move: bool,
+    ) {
+        if point_to_line_dist_sq(cp[1], cp[0], cp[3]) <= collinear_tol_sq
+            && point_to_line_dist_sq(cp[2], cp[0], cp[3]) <= collinear_tol_sq
         {
             self.line_to(out, cp[0], cp[3], is_move);
             return;
@@ -264,7 +277,13 @@ impl PathCursor {
     }
 }
 
-fn write_curve_refs(vi: &VectorImage, refs: &[CurveReference], reverse: bool, out: &mut String) {
+fn write_curve_refs(
+    vi: &VectorImage,
+    refs: &[CurveReference],
+    reverse: bool,
+    collinear_tol_sq: f64,
+    out: &mut String,
+) {
     if refs.is_empty() {
         return;
     }
@@ -290,7 +309,7 @@ fn write_curve_refs(vi: &VectorImage, refs: &[CurveReference], reverse: bool, ou
             } else {
                 bez.cp
             };
-            cursor.curve_to(out, &cp, first);
+            cursor.curve_to(out, &cp, collinear_tol_sq, first);
         }
         first = false;
     }
@@ -389,7 +408,7 @@ mod tests {
             Vec2::new(6.0, -0.01),
             Vec2::new(9.0, 0.0),
         ];
-        cur2.curve_to(&mut sc, &cp, true);
+        cur2.curve_to(&mut sc, &cp, 0.02 * 0.02, true);
         assert_eq!(sc, "M0 0h9");
     }
 
@@ -409,8 +428,8 @@ mod tests {
             Vec2::new(6.234, 1.501),
             Vec2::new(7.234, 2.501),
         ];
-        cur.curve_to(&mut s, &c1, true);
-        cur.curve_to(&mut s, &c2, false);
+        cur.curve_to(&mut s, &c1, 0.02 * 0.02, true);
+        cur.curve_to(&mut s, &c2, 0.02 * 0.02, false);
         // Repeated `c` is elided, decimals trimmed, no `-0`, and integer cursor stays exact.
         assert_eq!(s, "M1.23 2.5c1 1 2 1 3 0 1-1 2-1 3 0");
         assert_eq!((cur.cx, cur.cy), (723, 250));
