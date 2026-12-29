@@ -194,6 +194,26 @@ impl Node {
     }
 }
 
+/// Optional 2-stop perceptual gradient fill fitted to a region's underlying raster pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RegionGradient {
+    Linear {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        c0: Color4<u8>,
+        c1: Color4<u8>,
+    },
+    Radial {
+        cx: f64,
+        cy: f64,
+        r: f64,
+        c0: Color4<u8>,
+        c1: Color4<u8>,
+    },
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Region {
     pub id: usize,
@@ -208,6 +228,8 @@ pub struct Region {
     pub curve_refs: Vec<CurveReference>,
     pub is_hole: bool,
     pub is_shadowing: bool,
+    /// Optional fitted gradient fill (only populated when `--gradients` is enabled).
+    pub gradient: Option<RegionGradient>,
 }
 
 #[derive(Debug, Clone, Default)]

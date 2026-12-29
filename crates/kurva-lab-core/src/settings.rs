@@ -172,6 +172,9 @@ pub struct ExporterSettings {
     /// Single geometric error budget (pixels) governing SVG collinearity demotion.
     /// Defaults to `0.02` px; use [`geom_err_budget_for_detail`] for `Low`/`Med`/`High` tiers.
     pub max_geom_err_px: f64,
+    /// When `true`, fit and emit optional 2-stop Oklab `<linearGradient>` / `<radialGradient>`
+    /// fills in SVG `<defs>`. Defaults to `false` (flat-color output unchanged).
+    pub enable_gradients: bool,
 }
 
 /// Legacy seam-sealing stroke width (`3/32 px = 0.09375`) matching `v1.1` / `vector-machine-re`.
@@ -205,6 +208,7 @@ impl Default for ExporterSettings {
             stroke_round_join: false,
             allow_adaptive_stroke: true,
             max_geom_err_px: 0.02,
+            enable_gradients: false,
         }
     }
 }
