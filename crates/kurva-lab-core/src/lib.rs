@@ -21,8 +21,8 @@ pub use math::{
 };
 pub use presets::{EP_PRESETS, PresetParams};
 pub use presets_v2::{
-    BezierFitCfgV2, ImageContextV2, PaletteCfgV2, PixelSegCfgV2, PresetV2, SubPixelCfgV2,
-    derive_adaptive_params, detail_knob_from_code,
+    BezierFitCfgV2, ImageContextV2, PaletteCfgV2, PixelSegCfgV2, PresetV2, SmoothCfgV2,
+    SubPixelCfgV2, derive_adaptive_params, detail_knob_from_code,
 };
 pub use settings::*;
 pub use types::*;

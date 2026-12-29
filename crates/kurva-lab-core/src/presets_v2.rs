@@ -119,12 +119,30 @@ pub struct BezierFitCfgV2 {
     pub ramp_fraction: f64,
 }
 
+/// Three-phase contour/edge smoother configuration for `v2`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmoothCfgV2 {
+    pub measurement_types: [i32; 3],
+    pub prior_types: [i32; 3],
+    pub prior_strengths: [f64; 3],
+    pub length_penalty_weights: [f64; 3],
+    pub do_puncture_corners: [i32; 3],
+    pub is_enabled: [i32; 3],
+    pub cg_line_search_type: i32,
+    pub cg_iter_for_restart: [i32; 3],
+    pub cg_min_iter: [i32; 3],
+    pub cg_max_iter: [i32; 3],
+    pub cg_knock_out_count_down: i32,
+    pub cg_min_eps: f64,
+}
+
 /// Complete typed preset bundle for `EngineMode::VectorGraphV2`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PresetV2 {
     pub palette: PaletteCfgV2,
     pub pixel_seg: PixelSegCfgV2,
     pub subpixel: SubPixelCfgV2,
+    pub smooth: SmoothCfgV2,
     pub bezier: BezierFitCfgV2,
 }
 
@@ -202,6 +220,57 @@ pub fn derive_adaptive_params(ctx: ImageContextV2) -> PresetV2 {
     // 6. Palette complexity penalty rises mildly with image noise to reject false specks.
     let cost_per_color = (0.12 + 2.0 * sigma_n).clamp(0.12, 0.28);
 
+    // 7. Three-phase edge/contour smoother profile:
+    //    - `LogoAa` enables exact sub-pixel GM coverage measurement (`1`) so curved AA edges stay smooth.
+    //    - `Logo` sharp uses strong curvature priors to remove staircase corners without blurring.
+    //    - `Photo` runs a single fast smoothing pass so subtle shading boundaries remain crisp.
+    let smooth = if ctx.is_photo {
+        SmoothCfgV2 {
+            measurement_types: [0, 0, 0],
+            prior_types: [3, 3, 3],
+            prior_strengths: [2.0, 1.0, 1.0],
+            length_penalty_weights: [0.5, 0.5, 0.5],
+            do_puncture_corners: [0, 0, 0],
+            is_enabled: [1, 0, 0],
+            cg_line_search_type: 5,
+            cg_iter_for_restart: [5, 25, 25],
+            cg_min_iter: [10, 50, 20],
+            cg_max_iter: [30, 225, 300],
+            cg_knock_out_count_down: 10,
+            cg_min_eps: 1e-6,
+        }
+    } else if ctx.is_aa {
+        SmoothCfgV2 {
+            measurement_types: [1, 1, 1],
+            prior_types: [3, 3, 3],
+            prior_strengths: [1.0, 1.0, 1.0],
+            length_penalty_weights: [5.0, 0.5, 0.5],
+            do_puncture_corners: [0, 1, 0],
+            is_enabled: [1, 1, 1],
+            cg_line_search_type: 5,
+            cg_iter_for_restart: [5, 25, 25],
+            cg_min_iter: [10, 50, 20],
+            cg_max_iter: [30, 225, 300],
+            cg_knock_out_count_down: 10,
+            cg_min_eps: 1e-6,
+        }
+    } else {
+        SmoothCfgV2 {
+            measurement_types: [0, 0, 0],
+            prior_types: [3, 3, 3],
+            prior_strengths: [10.0, 10.0, 20.0],
+            length_penalty_weights: [5.0, 0.5, 0.1],
+            do_puncture_corners: [0, 1, 0],
+            is_enabled: [1, 1, 1],
+            cg_line_search_type: 5,
+            cg_iter_for_restart: [5, 25, 25],
+            cg_min_iter: [10, 50, 20],
+            cg_max_iter: [30, 225, 300],
+            cg_knock_out_count_down: 10,
+            cg_min_eps: 1e-6,
+        }
+    };
+
     PresetV2 {
         palette: PaletteCfgV2 {
             cost_per_color,
@@ -224,6 +293,7 @@ pub fn derive_adaptive_params(ctx: ImageContextV2) -> PresetV2 {
             lambda_f: sub_lambda_f,
             ..SubPixelCfgV2::default()
         },
+        smooth,
         bezier: BezierFitCfgV2 {
             max_iterations: bez_max_iter,
             stat_thresh_initial,
