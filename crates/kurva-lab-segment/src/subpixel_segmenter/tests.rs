@@ -87,3 +87,41 @@ fn sorted_boundary_merge_promotes_shared_interior_pixel() {
     assert_eq!(st.segs[0].interior_count, 4);
     assert_eq!(st.segs[0].num_pixels, 4);
 }
+
+#[test]
+fn snap_colors_to_palette_picks_nearest_oklab_color() {
+    use kurva_lab_core::{Color4, Palette};
+
+    let mut pal = Palette::default();
+    // Index 0: warm dark brown, index 1: bright green (BGRA float [0..1]).
+    pal.colors.push(Color4::new(0.10, 0.20, 0.35, 1.0));
+    pal.colors.push(Color4::new(0.15, 0.80, 0.15, 1.0));
+    let mut st = ExactSubPixelState {
+        w: 2,
+        h: 1,
+        max_id: 0,
+        map: vec![0, 0],
+        redir: vec![0],
+        redir_dirty: false,
+        segs: vec![SubSeg {
+            palette_idx: -1,
+            interior_count: 2,
+            mean_color_f: [0.11, 0.22, 0.33, 1.0],
+            ..SubSeg::default()
+        }],
+        pixel_costs: Vec::new(),
+        use_pal_indices: false,
+        use_24: false,
+        self_weight_eps: 0.1,
+        self_weight_pen_low: 0.01,
+        self_weight_pen_high: 1.0,
+        lambda_f: 0.1,
+        beach_lambda_f: 1e-5,
+        use_connected_24_iter: false,
+        max_iter: 20,
+    };
+
+    st.snap_colors_to_palette(&pal, 1);
+    assert_eq!(st.segs[0].palette_idx, 0);
+    assert_eq!(st.segs[0].mean_color_f, pal.colors[0].d);
+}
