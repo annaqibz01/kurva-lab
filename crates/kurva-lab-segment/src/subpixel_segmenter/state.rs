@@ -291,164 +291,55 @@ impl ExactSubPixelState {
         }
         let img_data = img.data();
 
-        let n_seg = self.segs.len();
-        let w_h = w * h;
-        if w_h >= 65_536 && n_seg > 0 && !use_pal {
-            use rayon::prelude::*;
-            #[derive(Default)]
-            struct LocalSeg {
-                num_pixels: usize,
-                sum_color: [f32; 4],
-                interior_count: usize,
-                int_sum: [f32; 4],
-                int_sum_sq: [f32; 4],
-                boundary_pixels: Vec<usize>,
-                hist: Option<Box<[[u32; 256]; 4]>>,
-            }
-            let map = &self.map;
-            let row_acc = (0..h)
-                .into_par_iter()
-                .fold(
-                    || (0..n_seg).map(|_| LocalSeg::default()).collect::<Vec<_>>(),
-                    |mut locals, y| {
-                        let y_interior = y >= pad && y + pad < h;
-                        let row = y * w;
-                        for x in 0..w {
-                            let k = row + x;
-                            let sid = map[k];
-                            let s = &mut locals[sid as usize];
-                            let is_bnd = if y_interior && x >= pad && x + pad < w {
-                                let mut bnd = false;
-                                let ki = k as isize;
-                                for &off in &offsets[..n_dirs] {
-                                    let nk = (ki + off) as usize;
-                                    if map[nk] != sid {
-                                        s.boundary_pixels.push(nk);
-                                        bnd = true;
-                                    }
-                                }
-                                bnd
-                            } else {
-                                let mut bnd = false;
-                                for d in 0..n_dirs {
-                                    let nx = x as i32 + di[d];
-                                    let ny = y as i32 + dj[d];
-                                    if nx < 0 || nx >= w as i32 || ny < 0 || ny >= h as i32 {
-                                        continue;
-                                    }
-                                    let nk = nx as usize + ny as usize * w;
-                                    if map[nk] != sid {
-                                        s.boundary_pixels.push(nk);
-                                        bnd = true;
-                                    }
-                                }
-                                bnd
-                            };
-                            let uc = img_data[k];
-                            let pf = [
-                                uc.d[0] as f32 * INV_255_SP,
-                                uc.d[1] as f32 * INV_255_SP,
-                                uc.d[2] as f32 * INV_255_SP,
-                                uc.d[3] as f32 * INV_255_SP,
-                            ];
-                            s.num_pixels += 1;
-                            for c in 0..4 {
-                                s.sum_color[c] += pf[c];
-                            }
-                            if !is_bnd {
-                                s.interior_count += 1;
-                                for c in 0..4 {
-                                    s.int_sum[c] += pf[c];
-                                    s.int_sum_sq[c] += pf[c] * pf[c];
-                                }
-                                let h = s.hist.get_or_insert_with(|| Box::new([[0u32; 256]; 4]));
-                                h[0][uc.d[0] as usize] += 1;
-                                h[1][uc.d[1] as usize] += 1;
-                                h[2][uc.d[2] as usize] += 1;
-                                h[3][uc.d[3] as usize] += 1;
-                            } else {
-                                s.boundary_pixels.push(k);
-                            }
-                        }
-                        locals
-                    },
-                )
-                .collect::<Vec<_>>();
-            for part in row_acc {
-                for (dst, src) in self.segs.iter_mut().zip(part.into_iter()) {
-                    dst.num_pixels += src.num_pixels;
-                    dst.interior_count += src.interior_count;
-                    for c in 0..4 {
-                        dst.sum_color[c] += src.sum_color[c];
-                        dst.int_sum[c] += src.int_sum[c];
-                        dst.int_sum_sq[c] += src.int_sum_sq[c];
-                    }
-                    if !src.boundary_pixels.is_empty() {
-                        dst.boundary_pixels.extend(src.boundary_pixels);
-                    }
-                    if let Some(sh) = src.hist {
-                        let dh = dst
-                            .interior_hist
-                            .get_or_insert_with(|| Box::new([[0u32; 256]; 4]));
-                        for c in 0..4 {
-                            for b in 0..256 {
-                                dh[c][b] += sh[c][b];
-                            }
+        for y in 0..h {
+            let y_interior = y >= pad && y + pad < h;
+            let row = y * w;
+            for x in 0..w {
+                let k = row + x;
+                let sid = self.map[k];
+                let s = &mut self.segs[sid as usize];
+                let is_bnd = if y_interior && x >= pad && x + pad < w {
+                    let mut bnd = false;
+                    let ki = k as isize;
+                    for &off in &offsets[..n_dirs] {
+                        let nk = (ki + off) as usize;
+                        if self.map[nk] != sid {
+                            s.boundary_pixels.push(nk);
+                            bnd = true;
                         }
                     }
-                }
-            }
-        } else {
-            for y in 0..h {
-                let y_interior = y >= pad && y + pad < h;
-                let row = y * w;
-                for x in 0..w {
-                    let k = row + x;
-                    let sid = self.map[k];
-                    let s = &mut self.segs[sid as usize];
-                    let is_bnd = if y_interior && x >= pad && x + pad < w {
-                        let mut bnd = false;
-                        let ki = k as isize;
-                        for &off in &offsets[..n_dirs] {
-                            let nk = (ki + off) as usize;
-                            if self.map[nk] != sid {
-                                s.boundary_pixels.push(nk);
-                                bnd = true;
-                            }
+                    bnd
+                } else {
+                    let mut bnd = false;
+                    for d in 0..n_dirs {
+                        let nx = x as i32 + di[d];
+                        let ny = y as i32 + dj[d];
+                        if nx < 0 || nx >= w as i32 || ny < 0 || ny >= h as i32 {
+                            continue;
                         }
-                        bnd
-                    } else {
-                        let mut bnd = false;
-                        for d in 0..n_dirs {
-                            let nx = x as i32 + di[d];
-                            let ny = y as i32 + dj[d];
-                            if nx < 0 || nx >= w as i32 || ny < 0 || ny >= h as i32 {
-                                continue;
-                            }
-                            let nk = nx as usize + ny as usize * w;
-                            if self.map[nk] != sid {
-                                s.boundary_pixels.push(nk);
-                                bnd = true;
-                            }
+                        let nk = nx as usize + ny as usize * w;
+                        if self.map[nk] != sid {
+                            s.boundary_pixels.push(nk);
+                            bnd = true;
                         }
-                        bnd
-                    };
-                    let uc = img_data[k];
-                    let pf = [
-                        uc.d[0] as f32 * INV_255_SP,
-                        uc.d[1] as f32 * INV_255_SP,
-                        uc.d[2] as f32 * INV_255_SP,
-                        uc.d[3] as f32 * INV_255_SP,
-                    ];
-                    s.add_pixel_f(pf);
-                    if !is_bnd {
-                        s.add_interior_f(pf);
-                        if !use_pal {
-                            s.add_interior_sample_u8(uc.d);
-                        }
-                    } else {
-                        s.boundary_pixels.push(k);
                     }
+                    bnd
+                };
+                let uc = img_data[k];
+                let pf = [
+                    uc.d[0] as f32 * INV_255_SP,
+                    uc.d[1] as f32 * INV_255_SP,
+                    uc.d[2] as f32 * INV_255_SP,
+                    uc.d[3] as f32 * INV_255_SP,
+                ];
+                s.add_pixel_f(pf);
+                if !is_bnd {
+                    s.add_interior_f(pf);
+                    if !use_pal {
+                        s.add_interior_sample_u8(uc.d);
+                    }
+                } else {
+                    s.boundary_pixels.push(k);
                 }
             }
         }
