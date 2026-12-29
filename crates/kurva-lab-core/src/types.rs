@@ -194,7 +194,7 @@ impl Node {
     }
 }
 
-/// Optional 2-stop perceptual gradient fill fitted to a region's underlying raster pixels.
+/// Optional 2-stop or 3-stop perceptual gradient fill fitted to a region's raster pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RegionGradient {
     Linear {
@@ -203,6 +203,7 @@ pub enum RegionGradient {
         x2: f64,
         y2: f64,
         c0: Color4<u8>,
+        mid: Option<(f64, Color4<u8>)>,
         c1: Color4<u8>,
     },
     Radial {
@@ -210,6 +211,7 @@ pub enum RegionGradient {
         cy: f64,
         r: f64,
         c0: Color4<u8>,
+        mid: Option<(f64, Color4<u8>)>,
         c1: Color4<u8>,
     },
 }

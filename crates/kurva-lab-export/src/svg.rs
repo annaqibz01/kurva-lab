@@ -14,7 +14,7 @@ fn hex_rgba(c: Color4<u8>) -> String {
     format!("{:02x}{:02x}{:02x}{:02x}", c.d[2], c.d[1], c.d[0], c.d[3])
 }
 
-/// Writes `<defs>` containing `userSpaceOnUse` 2-stop gradients for regions that have one.
+/// Writes `<defs>` containing `userSpaceOnUse` 2-stop or 3-stop gradients.
 /// Returns `true` if any gradient was emitted.
 fn write_gradient_defs(vi: &VectorImage, out: &mut String) -> bool {
     let mut has_any = false;
@@ -33,20 +33,52 @@ fn write_gradient_defs(vi: &VectorImage, out: &mut String) -> bool {
                 x2,
                 y2,
                 c0,
+                mid,
                 c1,
             } => {
                 let _ = write!(
                     out,
-                    "\n<linearGradient id=\"g{rid}\" gradientUnits=\"userSpaceOnUse\" x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\"><stop offset=\"0%\" stop-color=\"#{}\"/><stop offset=\"100%\" stop-color=\"#{}\"/></linearGradient>",
+                    "\n<linearGradient id=\"g{rid}\" gradientUnits=\"userSpaceOnUse\" x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\"><stop offset=\"0%\" stop-color=\"#{}\"/>",
                     hex_rgb(c0),
+                );
+                if let Some((t, cm)) = mid {
+                    let _ = write!(
+                        out,
+                        "<stop offset=\"{:.0}%\" stop-color=\"#{}\"/>",
+                        (t * 100.0).clamp(1.0, 99.0),
+                        hex_rgb(cm)
+                    );
+                }
+                let _ = write!(
+                    out,
+                    "<stop offset=\"100%\" stop-color=\"#{}\"/></linearGradient>",
                     hex_rgb(c1)
                 );
             }
-            RegionGradient::Radial { cx, cy, r, c0, c1 } => {
+            RegionGradient::Radial {
+                cx,
+                cy,
+                r,
+                c0,
+                mid,
+                c1,
+            } => {
                 let _ = write!(
                     out,
-                    "\n<radialGradient id=\"g{rid}\" gradientUnits=\"userSpaceOnUse\" cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{r:.2}\"><stop offset=\"0%\" stop-color=\"#{}\"/><stop offset=\"100%\" stop-color=\"#{}\"/></radialGradient>",
+                    "\n<radialGradient id=\"g{rid}\" gradientUnits=\"userSpaceOnUse\" cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{r:.2}\"><stop offset=\"0%\" stop-color=\"#{}\"/>",
                     hex_rgb(c0),
+                );
+                if let Some((t, cm)) = mid {
+                    let _ = write!(
+                        out,
+                        "<stop offset=\"{:.0}%\" stop-color=\"#{}\"/>",
+                        (t * 100.0).clamp(1.0, 99.0),
+                        hex_rgb(cm)
+                    );
+                }
+                let _ = write!(
+                    out,
+                    "<stop offset=\"100%\" stop-color=\"#{}\"/></radialGradient>",
                     hex_rgb(c1)
                 );
             }
