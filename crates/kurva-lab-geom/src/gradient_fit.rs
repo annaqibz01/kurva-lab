@@ -63,6 +63,144 @@ fn dominant_eigvec_2x2(g00: f64, g01: f64, g11: f64) -> Option<(f64, f64)> {
     Some((vx / len, vy / len))
 }
 
+/// Minimum 2-stop Oklab MSE before trying a 3-stop piecewise-linear upgrade.
+const MIN_2STOP_MSE_FOR_3STOP: f64 = 0.0005;
+/// Maximum allowed `mse_3stop / mse_2stop` ratio (require at least 35% further MSE drop).
+const MAX_3STOP_MSE_RATIO: f64 = 0.65;
+/// Minimum middle-stop Oklab deviation from the 2-stop linear midpoint (`1.0 × JND`).
+const MIN_MID_DEVIATION_DE: f64 = 0.020;
+
+type Stop3Tuple = ([f64; 3], [f64; 3], [f64; 3], f64);
+
+/// Solves a 3-stop piecewise-linear hat-basis OLS fit over normalized coordinates `us ∈ [0, 1]`
+/// with middle knot `m = t_mid`. Returns `(c0, c_mid, c1, mse)`.
+fn fit_3stop_1d(us: &[f64], labs: &[[f32; 3]], t_mid: f64) -> Option<Stop3Tuple> {
+    let n = us.len();
+    if n < 6 {
+        return None;
+    }
+    let inv_m = 1.0 / t_mid;
+    let inv_1m = 1.0 / (1.0 - t_mid);
+    let mut gram = [0.0_f64; 9];
+    let mut rhs = [[0.0_f64; 3]; 3]; // rhs[channel][basis]
+
+    for i in 0..n {
+        let u = us[i];
+        let (b0, b1, b2) = if u <= t_mid {
+            let t = u * inv_m;
+            (1.0 - t, t, 0.0)
+        } else {
+            let t = (u - t_mid) * inv_1m;
+            (0.0, 1.0 - t, t)
+        };
+        let b = [b0, b1, b2];
+        for r in 0..3 {
+            for c in 0..3 {
+                gram[r * 3 + c] += b[r] * b[c];
+            }
+        }
+        let lab = labs[i];
+        for ch in 0..3 {
+            let v = lab[ch] as f64;
+            rhs[ch][0] += b0 * v;
+            rhs[ch][1] += b1 * v;
+            rhs[ch][2] += b2 * v;
+        }
+    }
+
+    fn solve_3x3(m: &[f64; 9], r: &[f64; 3]) -> Option<[f64; 3]> {
+        let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6]);
+        if det.abs() <= 1e-12 || !det.is_finite() {
+            return None;
+        }
+        let inv = 1.0 / det;
+        let x0 = (r[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (r[1] * m[8] - m[5] * r[2])
+            + m[2] * (r[1] * m[7] - m[4] * r[2]))
+            * inv;
+        let x1 = (m[0] * (r[1] * m[8] - m[5] * r[2]) - r[0] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * r[2] - r[1] * m[6]))
+            * inv;
+        let x2 = (m[0] * (m[4] * r[2] - r[1] * m[7]) - m[1] * (m[3] * r[2] - r[1] * m[6])
+            + r[0] * (m[3] * m[7] - m[4] * m[6]))
+            * inv;
+        if x0.is_finite() && x1.is_finite() && x2.is_finite() {
+            Some([x0, x1, x2])
+        } else {
+            None
+        }
+    }
+
+    let mut c0 = [0.0; 3];
+    let mut cm = [0.0; 3];
+    let mut c1 = [0.0; 3];
+    for ch in 0..3 {
+        let sol = solve_3x3(&gram, &rhs[ch])?;
+        c0[ch] = sol[0];
+        cm[ch] = sol[1];
+        c1[ch] = sol[2];
+    }
+    let c0 = clamp_ok_srgb(c0);
+    let cm = clamp_ok_srgb(cm);
+    let c1 = clamp_ok_srgb(c1);
+
+    let mut sse = 0.0;
+    for i in 0..n {
+        let u = us[i];
+        let pred = if u <= t_mid {
+            let t = u * inv_m;
+            [
+                c0[0] + t * (cm[0] - c0[0]),
+                c0[1] + t * (cm[1] - c0[1]),
+                c0[2] + t * (cm[2] - c0[2]),
+            ]
+        } else {
+            let t = (u - t_mid) * inv_1m;
+            [
+                cm[0] + t * (c1[0] - cm[0]),
+                cm[1] + t * (c1[1] - cm[1]),
+                cm[2] + t * (c1[2] - cm[2]),
+            ]
+        };
+        let lab = labs[i];
+        sse += ok_dist_sq(pred, [lab[0] as f64, lab[1] as f64, lab[2] as f64]);
+    }
+    Some((c0, cm, c1, sse / n as f64))
+}
+
+#[allow(clippy::type_complexity)]
+fn try_upgrade_to_3stop(
+    us: &[f64],
+    labs: &[[f32; 3]],
+    mse_2stop: f64,
+) -> Option<([f64; 3], (f64, [f64; 3]), [f64; 3], f64)> {
+    if mse_2stop <= MIN_2STOP_MSE_FOR_3STOP {
+        return None;
+    }
+    let mut best: Option<(f64, [f64; 3], [f64; 3], [f64; 3], f64)> = None;
+    for &t_mid in &[0.25_f64, 0.50_f64, 0.75_f64] {
+        let Some((c0, cm, c1, mse)) = fit_3stop_1d(us, labs, t_mid) else {
+            continue;
+        };
+        if best.is_none_or(|b| mse < b.4) {
+            best = Some((t_mid, c0, cm, c1, mse));
+        }
+    }
+    let (t_mid, c0, cm, c1, mse_3) = best?;
+    if mse_3 > mse_2stop * MAX_3STOP_MSE_RATIO {
+        return None;
+    }
+    let lerp_mid = [
+        c0[0] + t_mid * (c1[0] - c0[0]),
+        c0[1] + t_mid * (c1[1] - c0[1]),
+        c0[2] + t_mid * (c1[2] - c0[2]),
+    ];
+    if ok_dist_sq(cm, lerp_mid) < MIN_MID_DEVIATION_DE * MIN_MID_DEVIATION_DE {
+        return None;
+    }
+    Some((c0, (t_mid, cm), c1, mse_3))
+}
+
 fn fit_linear_candidate(
     xs: &[f32],
     ys: &[f32],
@@ -151,14 +289,13 @@ fn fit_linear_candidate(
         mean_lab[1] + slope[1] * hi,
         mean_lab[2] + slope[2] * hi,
     ]);
-    if ok_dist_sq(c0_lab, c1_lab) < MIN_ENDPOINT_DE * MIN_ENDPOINT_DE {
-        return None;
-    }
 
+    let mut us = Vec::with_capacity(xs.len());
     let mut sse = 0.0;
     for i in 0..xs.len() {
         let t = (xs[i] as f64 - mean_x) * ux + (ys[i] as f64 - mean_y) * uy;
         let u = ((t - lo) / span).clamp(0.0, 1.0);
+        us.push(u);
         let pred = [
             c0_lab[0] + u * (c1_lab[0] - c0_lab[0]),
             c0_lab[1] + u * (c1_lab[1] - c0_lab[1]),
@@ -167,6 +304,26 @@ fn fit_linear_candidate(
         let c = labs[i];
         sse += ok_dist_sq(pred, [c[0] as f64, c[1] as f64, c[2] as f64]);
     }
+    let mse_2 = sse / n;
+
+    // Try adaptive 3-stop upgrade even if a symmetric 3-stop ramp (e.g. dark->bright->dark)
+    // made c0 and c1 close in the 2-stop fit.
+    if let Some((c0_3, (t_mid, cm_3), c1_3, mse_3)) = try_upgrade_to_3stop(&us, labs, mse_2) {
+        let grad = RegionGradient::Linear {
+            x1: mean_x + lo * ux,
+            y1: mean_y + lo * uy,
+            x2: mean_x + hi * ux,
+            y2: mean_y + hi * uy,
+            c0: ok_to_u8(c0_3),
+            mid: Some((t_mid, ok_to_u8(cm_3))),
+            c1: ok_to_u8(c1_3),
+        };
+        return Some((grad, mse_3));
+    }
+
+    if ok_dist_sq(c0_lab, c1_lab) < MIN_ENDPOINT_DE * MIN_ENDPOINT_DE {
+        return None;
+    }
 
     let grad = RegionGradient::Linear {
         x1: mean_x + lo * ux,
@@ -174,9 +331,10 @@ fn fit_linear_candidate(
         x2: mean_x + hi * ux,
         y2: mean_y + hi * uy,
         c0: ok_to_u8(c0_lab),
+        mid: None,
         c1: ok_to_u8(c1_lab),
     };
-    Some((grad, sse / n))
+    Some((grad, mse_2))
 }
 
 fn fit_radial_candidate(
@@ -246,14 +404,13 @@ fn fit_radial_candidate(
         c0_lab[1] + slope[1] * r_eff,
         c0_lab[2] + slope[2] * r_eff,
     ]);
-    if ok_dist_sq(c0_lab, c1_lab) < MIN_ENDPOINT_DE * MIN_ENDPOINT_DE {
-        return None;
-    }
 
+    let mut us = Vec::with_capacity(xs.len());
     let mut sse = 0.0;
     for i in 0..xs.len() {
         let r = ((xs[i] as f64 - cx).powi(2) + (ys[i] as f64 - cy).powi(2)).sqrt();
         let u = (r / r_eff).clamp(0.0, 1.0);
+        us.push(u);
         let pred = [
             c0_lab[0] + u * (c1_lab[0] - c0_lab[0]),
             c0_lab[1] + u * (c1_lab[1] - c0_lab[1]),
@@ -262,15 +419,33 @@ fn fit_radial_candidate(
         let c = labs[i];
         sse += ok_dist_sq(pred, [c[0] as f64, c[1] as f64, c[2] as f64]);
     }
+    let mse_2 = sse / n;
+
+    if let Some((c0_3, (t_mid, cm_3), c1_3, mse_3)) = try_upgrade_to_3stop(&us, labs, mse_2) {
+        let grad = RegionGradient::Radial {
+            cx,
+            cy,
+            r: r_eff,
+            c0: ok_to_u8(c0_3),
+            mid: Some((t_mid, ok_to_u8(cm_3))),
+            c1: ok_to_u8(c1_3),
+        };
+        return Some((grad, mse_3));
+    }
+
+    if ok_dist_sq(c0_lab, c1_lab) < MIN_ENDPOINT_DE * MIN_ENDPOINT_DE {
+        return None;
+    }
 
     let grad = RegionGradient::Radial {
         cx,
         cy,
         r: r_eff,
         c0: ok_to_u8(c0_lab),
+        mid: None,
         c1: ok_to_u8(c1_lab),
     };
-    Some((grad, sse / n))
+    Some((grad, mse_2))
 }
 
 /// Fits optional 2-stop Oklab linear/radial gradients to each qualifying region in `vi`.
@@ -450,6 +625,32 @@ mod tests {
         assert!(matches!(
             vi.regions[0].gradient,
             Some(RegionGradient::Radial { .. })
+        ));
+    }
+
+    #[test]
+    fn three_stop_linear_gradient_is_detected() {
+        let (w, h) = (64, 16);
+        let mut img = Array2::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let u = x as f32 / (w - 1) as f32;
+                let (r, g, b) = if u <= 0.5 {
+                    let t = u * 2.0;
+                    (240.0, 20.0 + 220.0 * t, 20.0)
+                } else {
+                    let t = (u - 0.5) * 2.0;
+                    (240.0 - 220.0 * t, 240.0 - 200.0 * t, 20.0 + 220.0 * t)
+                };
+                *img.get_mut(x, y) = Color4::new(b as u8, g as u8, r as u8, 255);
+            }
+        }
+        let (mut vi, seg_map) = make_single_region_vi(w, h, Color4::new(100, 120, 120, 255));
+        let (nl, nr) = fit_region_gradients(&mut vi, &img, &seg_map);
+        assert_eq!(nl + nr, 1);
+        assert!(matches!(
+            vi.regions[0].gradient,
+            Some(RegionGradient::Linear { mid: Some(_), .. })
         ));
     }
 }
