@@ -90,29 +90,16 @@ Adobe_Illustrator_AI5 /initialize get exec\n\
             if has_holes {
                 out.push_str("u\n*u\n");
             }
-            write_curve_refs(
-                vi,
-                &reg.curve_refs,
-                false,
-                false,
+            let ctx = AiWriteCtx {
                 paint_op,
                 im,
-                pt_size,
-                &mut out,
-            );
+                pt: pt_size,
+            };
+            write_curve_refs(vi, &reg.curve_refs, false, false, &ctx, &mut out);
             if has_holes {
                 for &ch in &reg.children {
                     if let Some(child_reg) = vi.regions.get(ch) {
-                        write_curve_refs(
-                            vi,
-                            &child_reg.curve_refs,
-                            true,
-                            true,
-                            paint_op,
-                            im,
-                            pt_size,
-                            &mut out,
-                        );
+                        write_curve_refs(vi, &child_reg.curve_refs, true, true, &ctx, &mut out);
                     }
                 }
             }
@@ -139,17 +126,23 @@ Adobe_level2_AI5 /terminate get exec\n\
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+struct AiWriteCtx<'a> {
+    paint_op: &'a str,
+    im: (usize, usize),
+    pt: (usize, usize),
+}
+
 fn write_curve_refs(
     vi: &VectorImage,
     refs: &[CurveReference],
     reverse: bool,
     emit_end_before_first: bool,
-    paint_op: &str,
-    im: (usize, usize),
-    pt: (usize, usize),
+    ctx: &AiWriteCtx<'_>,
     out: &mut String,
 ) {
+    let paint_op = ctx.paint_op;
+    let im = ctx.im;
+    let pt = ctx.pt;
     let mut first = true;
     let iter: Box<dyn Iterator<Item = &CurveReference>> = if reverse {
         Box::new(refs.iter().rev())
