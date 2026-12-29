@@ -68,6 +68,20 @@ impl StageTimings {
     }
 }
 
+struct SegStageCfg<'a> {
+    use_fixed_palette: bool,
+    is_aa: bool,
+    seg_params: &'a PixelSegmenterParams,
+    sub_params: &'a SubPixelSegmenterParams,
+}
+
+struct GeomStageCfg<'a> {
+    use_fixed_palette: bool,
+    is_aa: bool,
+    smooth_params: &'a ContourSmootherParams,
+    bez_params: &'a BezierFitterParams,
+}
+
 #[derive(Debug, Default)]
 pub struct VectorEngine {
     pub raw_img: Array2<Color4<u8>>,
@@ -263,6 +277,147 @@ impl VectorEngine {
         );
     }
 
+    fn prepare_work_image(&mut self) {
+        if (self.settings.transparency_mode == 1 || self.settings.transparency_mode == 2)
+            && is_transparent(&self.raw_img)
+        {
+            let bg = self.settings.background_color.to_color4_u8();
+            self.work_img = flatten(&self.raw_img, bg);
+        } else {
+            self.work_img = self.raw_img.clone();
+        }
+    }
+
+    fn run_segmentation_stage(
+        palette: &mut Palette,
+        work_img: &Array2<Color4<u8>>,
+        seg_img: &Array2<Color4<u8>>,
+        cfg: &SegStageCfg<'_>,
+        tm: &mut StageTimings,
+    ) -> kurva_lab_core::PixelSegmentation {
+        let t_pseg = Instant::now();
+        let mut pseg = if !cfg.use_fixed_palette || cfg.is_aa {
+            init_pixel_segmentation_quadtree(seg_img, palette, cfg.seg_params.lambda_pre)
+        } else {
+            init_pixel_segmentation(seg_img, palette)
+        };
+        if !cfg.use_fixed_palette || cfg.is_aa {
+            run_over_segmentation(&mut pseg, seg_img, cfg.seg_params, cfg.is_aa);
+        }
+        if !cfg.use_fixed_palette && !pseg.segments.is_empty() {
+            palette.clear();
+            for s in &mut pseg.segments {
+                let uc = s.mean_color.to_u8();
+                s.palette_idx = palette.add_or_get_index(uc) as i32;
+            }
+            pseg.palette = palette.clone();
+        }
+        tm.pixel_seg_ms = t_pseg.elapsed().as_secs_f64() * 1000.0;
+
+        let t_sub = Instant::now();
+        if cfg.is_aa {
+            run_subpixel_segmentation(
+                &mut pseg,
+                work_img,
+                palette,
+                cfg.sub_params,
+                cfg.use_fixed_palette,
+                true,
+            );
+        }
+        tm.subpixel_seg_ms = t_sub.elapsed().as_secs_f64() * 1000.0;
+        pseg
+    }
+
+    fn run_v1_geometry_stage(
+        &mut self,
+        seg_px: &[usize],
+        pseg: &kurva_lab_core::PixelSegmentation,
+        is_aa: bool,
+        smooth_params: &ContourSmootherParams,
+        bez_params: &BezierFitterParams,
+        tm: &mut StageTimings,
+    ) {
+        self.vector_graph = None;
+        let t_smooth = Instant::now();
+        if is_aa {
+            smooth_contours_aa(
+                &mut self.vector_image,
+                seg_px,
+                smooth_params,
+                &self.work_img,
+                &pseg.seg_map,
+                &self.palette,
+            );
+        } else {
+            smooth_contours(&mut self.vector_image, seg_px, smooth_params);
+        }
+        tm.smooth_ms = t_smooth.elapsed().as_secs_f64() * 1000.0;
+
+        let t_bez = Instant::now();
+        fit_contours_ex(&mut self.vector_image, bez_params);
+        tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    fn run_v2_geometry_stage(
+        &mut self,
+        seg_px: &[usize],
+        pseg: &kurva_lab_core::PixelSegmentation,
+        cfg: &GeomStageCfg<'_>,
+        tm: &mut StageTimings,
+    ) {
+        let t_graph = Instant::now();
+        let mut graph = build_vector_graph(&self.vector_image, seg_px);
+        tm.graph_build_ms = t_graph.elapsed().as_secs_f64() * 1000.0;
+
+        let t_smooth = Instant::now();
+        if cfg.is_aa {
+            smooth_graph_aa(
+                &mut graph,
+                &mut self.vector_image,
+                cfg.smooth_params,
+                &self.work_img,
+                &pseg.seg_map,
+                &self.palette,
+            );
+        } else {
+            smooth_graph(&mut graph, &mut self.vector_image, cfg.smooth_params);
+        }
+        tm.smooth_ms = t_smooth.elapsed().as_secs_f64() * 1000.0;
+
+        let t_bez = Instant::now();
+        let mut region_colors: Vec<Color4<u8>> =
+            self.vector_image.regions.iter().map(|r| r.color).collect();
+        fit_graph_edges_adaptive(&mut graph, cfg.bez_params, &region_colors);
+        tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
+
+        let t_splat = Instant::now();
+        let min_dim = self.work_img.width().min(self.work_img.height());
+        if min_dim > 64 {
+            refine_graph_bezier_splat_v2(
+                &mut graph,
+                &self.work_img,
+                &pseg.seg_map,
+                &mut region_colors,
+                cfg.is_aa,
+                cfg.use_fixed_palette,
+                &BezierSplatParams::default(),
+            );
+            for (reg, &col) in self
+                .vector_image
+                .regions
+                .iter_mut()
+                .zip(region_colors.iter())
+            {
+                reg.color = col;
+            }
+        }
+        tm.splat_ms = t_splat.elapsed().as_secs_f64() * 1000.0;
+
+        materialize_to_vector_image(&graph, &mut self.vector_image);
+        self.vector_graph = Some(graph);
+    }
+
     /// Runs the vectorization pipeline and returns per-stage wall-clock timings.
     pub fn run_pipeline_with_preset_profiled(
         &mut self,
@@ -276,14 +431,7 @@ impl VectorEngine {
         let mut tm = StageTimings::default();
 
         reset_my_prng_vm(1);
-        if (self.settings.transparency_mode == 1 || self.settings.transparency_mode == 2)
-            && is_transparent(&self.raw_img)
-        {
-            let bg = self.settings.background_color.to_color4_u8();
-            self.work_img = flatten(&self.raw_img, bg);
-        } else {
-            self.work_img = self.raw_img.clone();
-        }
+        self.prepare_work_image();
         let t_edge = Instant::now();
         self.edge_image.update(&self.work_img);
         tm.edge_ms = t_edge.elapsed().as_secs_f64() * 1000.0;
@@ -310,37 +458,19 @@ impl VectorEngine {
         );
         tm.palette_ms = t_pal.elapsed().as_secs_f64() * 1000.0;
 
-        let t_pseg = Instant::now();
-        let mut pseg = if !use_fixed_palette || is_aa {
-            init_pixel_segmentation_quadtree(seg_img, &self.palette, seg_params.lambda_pre)
-        } else {
-            init_pixel_segmentation(seg_img, &self.palette)
+        let seg_cfg = SegStageCfg {
+            use_fixed_palette,
+            is_aa,
+            seg_params: &seg_params,
+            sub_params: &sub_params,
         };
-        if !use_fixed_palette || is_aa {
-            run_over_segmentation(&mut pseg, seg_img, &seg_params, is_aa);
-        }
-        if !use_fixed_palette && !pseg.segments.is_empty() {
-            self.palette.clear();
-            for s in &mut pseg.segments {
-                let uc = s.mean_color.to_u8();
-                s.palette_idx = self.palette.add_or_get_index(uc) as i32;
-            }
-            pseg.palette = self.palette.clone();
-        }
-        tm.pixel_seg_ms = t_pseg.elapsed().as_secs_f64() * 1000.0;
-
-        let t_sub = Instant::now();
-        if is_aa {
-            run_subpixel_segmentation(
-                &mut pseg,
-                &self.work_img,
-                &mut self.palette,
-                &sub_params,
-                use_fixed_palette,
-                true,
-            );
-        }
-        tm.subpixel_seg_ms = t_sub.elapsed().as_secs_f64() * 1000.0;
+        let pseg = Self::run_segmentation_stage(
+            &mut self.palette,
+            &self.work_img,
+            seg_img,
+            &seg_cfg,
+            &mut tm,
+        );
 
         let t_trace = Instant::now();
         let seg_px: Vec<usize> = pseg.segments.iter().map(|s| s.num_pixels).collect();
@@ -349,78 +479,23 @@ impl VectorEngine {
 
         match self.engine_mode {
             EngineMode::LegacyV1_1 => {
-                self.vector_graph = None;
-                let t_smooth = Instant::now();
-                if is_aa {
-                    smooth_contours_aa(
-                        &mut self.vector_image,
-                        &seg_px,
-                        &smooth_params,
-                        &self.work_img,
-                        &pseg.seg_map,
-                        &self.palette,
-                    );
-                } else {
-                    smooth_contours(&mut self.vector_image, &seg_px, &smooth_params);
-                }
-                tm.smooth_ms = t_smooth.elapsed().as_secs_f64() * 1000.0;
-
-                let t_bez = Instant::now();
-                fit_contours_ex(&mut self.vector_image, &bez_params);
-                tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
+                self.run_v1_geometry_stage(
+                    &seg_px,
+                    &pseg,
+                    is_aa,
+                    &smooth_params,
+                    &bez_params,
+                    &mut tm,
+                );
             }
             EngineMode::VectorGraphV2 => {
-                let t_graph = Instant::now();
-                let mut graph = build_vector_graph(&self.vector_image, &seg_px);
-                tm.graph_build_ms = t_graph.elapsed().as_secs_f64() * 1000.0;
-
-                let t_smooth = Instant::now();
-                if is_aa {
-                    smooth_graph_aa(
-                        &mut graph,
-                        &mut self.vector_image,
-                        &smooth_params,
-                        &self.work_img,
-                        &pseg.seg_map,
-                        &self.palette,
-                    );
-                } else {
-                    smooth_graph(&mut graph, &mut self.vector_image, &smooth_params);
-                }
-                tm.smooth_ms = t_smooth.elapsed().as_secs_f64() * 1000.0;
-
-                let t_bez = Instant::now();
-                let mut region_colors: Vec<Color4<u8>> =
-                    self.vector_image.regions.iter().map(|r| r.color).collect();
-                fit_graph_edges_adaptive(&mut graph, &bez_params, &region_colors);
-                tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
-
-                let t_splat = Instant::now();
-                let min_dim = self.work_img.width().min(self.work_img.height());
-                if min_dim > 64 {
-                    refine_graph_bezier_splat_v2(
-                        &mut graph,
-                        &self.work_img,
-                        &pseg.seg_map,
-                        &mut region_colors,
-                        is_aa,
-                        use_fixed_palette,
-                        &BezierSplatParams::default(),
-                    );
-                    for (reg, &col) in self
-                        .vector_image
-                        .regions
-                        .iter_mut()
-                        .zip(region_colors.iter())
-                    {
-                        reg.color = col;
-                    }
-                }
-                tm.splat_ms = t_splat.elapsed().as_secs_f64() * 1000.0;
-
-                materialize_to_vector_image(&graph, &mut self.vector_image);
-
-                self.vector_graph = Some(graph);
+                let geom_cfg = GeomStageCfg {
+                    use_fixed_palette,
+                    is_aa,
+                    smooth_params: &smooth_params,
+                    bez_params: &bez_params,
+                };
+                self.run_v2_geometry_stage(&seg_px, &pseg, &geom_cfg, &mut tm);
             }
         }
 
