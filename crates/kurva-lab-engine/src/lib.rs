@@ -7,8 +7,9 @@ use kurva_lab_color::{
     parse_palette_mode,
 };
 use kurva_lab_core::{
-    Array2, Color4, ExporterSettings, Palette, PresetParams, VectorGraph, VectorImage,
-    VmVectorizationSettings, preset_v2, reset_my_prng_vm,
+    Array2, Color4, ExporterSettings, ImageContextV2, Palette, PresetParams, VectorGraph,
+    VectorImage, VmVectorizationSettings, derive_adaptive_params, detail_knob_from_code,
+    geom_err_budget_for_detail, reset_my_prng_vm,
 };
 use kurva_lab_export::{export_ai, export_dxf, export_eps, export_pdf, export_svg};
 use kurva_lab_geom::{
@@ -111,8 +112,20 @@ impl VectorEngine {
         ContourSmootherParams,
         BezierFitterParams,
     ) {
-        if self.engine_mode == EngineMode::VectorGraphV2 {
-            let pv = preset_v2(code);
+        if self.engine_mode == EngineMode::VectorGraphV2 && code < 9 {
+            let is_aa = code >= 3;
+            let is_photo = code >= 6;
+            let detail_code = code % 3;
+            let ctx = ImageContextV2 {
+                detail: detail_knob_from_code(detail_code),
+                noise_sigma: self.edge_image.noise_sigma as f64,
+                width: self.work_img.width(),
+                height: self.work_img.height(),
+                is_aa,
+                is_photo,
+                max_geom_err_px: geom_err_budget_for_detail(detail_code),
+            };
+            let pv = derive_adaptive_params(ctx);
             self.palette_finder.cost_per_color = pv.palette.cost_per_color;
             self.palette_finder.use_16_hist_bins = pv.palette.use_16_hist_bins;
             self.palette_finder.use_26_connected_peaks = pv.palette.use_26_connected_peaks;

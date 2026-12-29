@@ -20,6 +20,9 @@ pub use math::{
     reset_my_prng_vm,
 };
 pub use presets::{EP_PRESETS, PresetParams};
-pub use presets_v2::{PresetV2, preset_v2};
+pub use presets_v2::{
+    BezierFitCfgV2, ImageContextV2, PaletteCfgV2, PixelSegCfgV2, PresetV2, SubPixelCfgV2,
+    derive_adaptive_params, detail_knob_from_code,
+};
 pub use settings::*;
 pub use types::*;

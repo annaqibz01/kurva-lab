@@ -1,7 +1,53 @@
-//! Strongly typed, zero-dead-key preset definitions for `EngineMode::VectorGraphV2`.
+//! Image-adaptive, physics-grounded parameter derivation for `EngineMode::VectorGraphV2`.
 //!
-//! Replaces 1,480 lines of untyped `EP_*.txt` legacy preset files in the active `v2` path.
+//! Derives segmentation, sub-pixel, palette, and Bezier fitting parameters from:
+//! - a single continuous quality knob `detail ∈ [0.0, 1.0]`,
+//! - the image's Oklab noise floor `σ_n` (MAD Laplacian estimate),
+//! - image resolution `width × height`,
+//! - the single geometric error budget `max_geom_err_px`.
+//!
 //! Legacy `presets/*.txt` remain isolated strictly to `EngineMode::LegacyV1_1` parity.
+
+use crate::oklab::OKLAB_JND;
+
+/// Matches `kurva-lab-segment::pixel_segmenter::OKLAB_VAR_SCALE` so `lambda_*`
+/// maps directly to perceptual Oklab variance (`ΔE²`).
+const OKLAB_VAR_SCALE: f64 = 5.0;
+
+/// Reference image area (`512 × 512` px) for fourth-root resolution scaling.
+const REF_IMAGE_AREA_PX: f64 = 512.0 * 512.0;
+
+/// Reference geometric error budget (px) corresponding to `DetailLevel::High`.
+const REF_GEOM_ERR_PX: f64 = 0.015;
+
+/// Observable image and quality inputs driving `VectorGraphV2` parameter derivation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImageContextV2 {
+    /// Continuous quality knob in `[0.0, 1.0]` (`Low = 0.25`, `Medium = 0.55`, `High = 0.85`).
+    pub detail: f64,
+    /// Oklab noise floor estimate `σ_n` (`0.0` on clean digital logos).
+    pub noise_sigma: f64,
+    /// Image width in pixels.
+    pub width: usize,
+    /// Image height in pixels.
+    pub height: usize,
+    /// Whether the image is anti-aliased or photographic (vs sharp indexed/binary logo).
+    pub is_aa: bool,
+    /// Whether the image is continuous-tone photographic content.
+    pub is_photo: bool,
+    /// Single geometric error budget in pixels (e.g. from `geom_err_budget_for_detail`).
+    pub max_geom_err_px: f64,
+}
+
+/// Maps discrete detail tier (`0 = Low`, `1 = Medium`, `2+ = High`) to continuous `detail ∈ [0, 1]`.
+#[inline]
+pub fn detail_knob_from_code(detail_code: usize) -> f64 {
+    match detail_code {
+        0 => 0.25,
+        1 => 0.55,
+        _ => 0.85,
+    }
+}
 
 /// Palette finder configuration for `v2`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -14,7 +60,7 @@ pub struct PaletteCfgV2 {
 impl Default for PaletteCfgV2 {
     fn default() -> Self {
         Self {
-            cost_per_color: 0.15,
+            cost_per_color: 0.12,
             use_16_hist_bins: true,
             use_26_connected_peaks: true,
         }
@@ -52,7 +98,7 @@ pub struct SubPixelCfgV2 {
 impl Default for SubPixelCfgV2 {
     fn default() -> Self {
         Self {
-            lambda_f: 0.1,
+            lambda_f: 0.08,
             beach_lambda_f: 1e-5,
             color_cluster_margin: 0.1,
             use_connected_24_iter: false,
@@ -82,44 +128,106 @@ pub struct PresetV2 {
     pub bezier: BezierFitCfgV2,
 }
 
-/// Returns the typed `PresetV2` for `code ∈ 0..=8` (`Logo | LogoAa | Photo × Low | Med | High`).
-/// Out-of-range codes fall back to `Photo High` (`8`).
-pub fn preset_v2(code: usize) -> PresetV2 {
-    let (seg_max_iter, lam_pre, lam_final, min_px, diag_extr, bez_max_iter, st_init, st_final) =
-        match code {
-            // Logo (sharp): Low / Med / High
-            0 => (50, 1e-4, 1.0, 4, true, 20, 1e-8, 0.7),
-            1 => (50, 1e-4, 0.5, 4, true, 20, 1e-8, 0.6),
-            2 => (50, 1e-4, 0.1, 3, true, 20, 1e-8, 0.5),
-            // LogoAa: Low / Med / High
-            3 => (50, 1e-4, 1.0, 0, false, 20, 1e-8, 0.2),
-            4 => (50, 1e-4, 0.5, 0, false, 20, 1e-8, 0.2),
-            5 => (50, 1e-4, 0.1, 0, false, 20, 1e-8, 0.2),
-            // Photo: Low / Med / High
-            6 => (100, 1e-3, 10.0, 2, false, 10, 1e-4, 10.0),
-            7 => (75, 1e-3, 1.0, 4, false, 10, 1e-4, 3.0),
-            _ => (50, 1e-3, 0.1, 7, false, 10, 1e-4, 0.5),
-        };
+/// Derives `PresetV2` directly from observable image statistics and a single quality knob.
+pub fn derive_adaptive_params(ctx: ImageContextV2) -> PresetV2 {
+    let jnd = OKLAB_JND as f64;
+    let d = if ctx.detail.is_finite() {
+        ctx.detail.clamp(0.0, 1.0)
+    } else {
+        0.55
+    };
+    let sigma_n = if ctx.noise_sigma.is_finite() {
+        ctx.noise_sigma.max(0.0)
+    } else {
+        0.0
+    };
+    let eps_px = if ctx.max_geom_err_px.is_finite() {
+        ctx.max_geom_err_px.max(0.005)
+    } else {
+        REF_GEOM_ERR_PX
+    };
+
+    // 1. Perceptual Oklab tolerances (ΔE) → Ward variance threshold λ = OKLAB_VAR_SCALE * ΔE².
+    let delta_pre = if ctx.is_aa {
+        (0.7 * jnd).max(1.5 * sigma_n).clamp(0.004, 0.04)
+    } else {
+        (0.5 * jnd).clamp(0.004, 0.04)
+    };
+    let delta_floor = sigma_n.max(0.5 * jnd);
+    let delta_fin = if ctx.is_photo {
+        (delta_floor * 8.0 * 40.0_f64.powf(1.0 - d)).clamp(0.08, 2.0)
+    } else {
+        (0.5 * jnd * 10.0 * 10.0_f64.powf(1.0 - d)).clamp(0.08, 1.0)
+    };
+    let lambda_pre = OKLAB_VAR_SCALE * delta_pre * delta_pre;
+    let lambda_final = (OKLAB_VAR_SCALE * delta_fin * delta_fin).max(lambda_pre);
+
+    // 2. Minimum region area scaled softly by image resolution (fourth-root of area) and noise.
+    let area = (ctx.width.saturating_mul(ctx.height) as f64).max(1.0);
+    let res_scale = (area / REF_IMAGE_AREA_PX).powf(0.25);
+    let noise_boost = 1.0 + (sigma_n / jnd).clamp(0.0, 2.0);
+    let min_num_pixels = if ctx.is_aa && !ctx.is_photo {
+        // Keep delicate anti-aliased edges on icons/logos intact.
+        0
+    } else if ctx.is_photo {
+        (res_scale * (2.5 + 1.5 * d) * noise_boost)
+            .round()
+            .clamp(1.0, 12.0) as usize
+    } else {
+        (res_scale * 2.5).round().clamp(2.0, 6.0) as usize
+    };
+
+    // 3. Pixel-seg iteration budget: coarser targets need more Ward merge steps.
+    let seg_max_iter = if ctx.is_photo {
+        (50.0 + 50.0 * (1.0 - d)).round().clamp(40.0, 110.0) as usize
+    } else {
+        50
+    };
+
+    // 4. Bezier fitting threshold coupled to the single geometric error budget.
+    let err_ratio = eps_px / REF_GEOM_ERR_PX;
+    let stat_thresh_final = if ctx.is_photo {
+        (0.45 * err_ratio * err_ratio).clamp(0.05, 16.0)
+    } else if ctx.is_aa {
+        (0.20 * err_ratio).clamp(0.05, 2.0)
+    } else {
+        (0.50 * err_ratio.sqrt()).clamp(0.1, 2.0)
+    };
+    let stat_thresh_initial = (stat_thresh_final * 1e-4).max(1e-8);
+    let bez_max_iter = if ctx.is_photo { 10 } else { 20 };
+
+    // 5. Sub-pixel merge threshold scales gently with noise above the JND floor.
+    let sub_lambda_f = (4.0 * jnd).max(3.0 * sigma_n).clamp(0.05, 0.25);
+
+    // 6. Palette complexity penalty rises mildly with image noise to reject false specks.
+    let cost_per_color = (0.12 + 2.0 * sigma_n).clamp(0.12, 0.28);
 
     PresetV2 {
-        palette: PaletteCfgV2::default(),
+        palette: PaletteCfgV2 {
+            cost_per_color,
+            use_16_hist_bins: true,
+            use_26_connected_peaks: true,
+        },
         pixel_seg: PixelSegCfgV2 {
             max_iterations: seg_max_iter,
-            lambda_pre: lam_pre,
-            lambda_initial: lam_pre,
-            lambda_final: lam_final,
-            min_num_pixels: min_px,
+            lambda_pre,
+            lambda_initial: lambda_pre,
+            lambda_final,
+            min_num_pixels,
             num_iter_btwn_renum: 10,
             rise_fraction: 0.4,
             size_penalty_weight: 0.0,
             size_penalty_power: 1.0,
-            use_over_seg_diag_extr: diag_extr,
+            use_over_seg_diag_extr: !ctx.is_aa,
         },
-        subpixel: SubPixelCfgV2::default(),
+        subpixel: SubPixelCfgV2 {
+            lambda_f: sub_lambda_f,
+            ..SubPixelCfgV2::default()
+        },
         bezier: BezierFitCfgV2 {
             max_iterations: bez_max_iter,
-            stat_thresh_initial: st_init,
-            stat_thresh_final: st_final,
+            stat_thresh_initial,
+            stat_thresh_final,
             ramp_fraction: 0.5,
         },
     }
@@ -128,18 +236,77 @@ pub fn preset_v2(code: usize) -> PresetV2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::geom_err_budget_for_detail;
+
+    fn ctx_for(
+        detail_code: usize,
+        sigma: f64,
+        w: usize,
+        h: usize,
+        is_aa: bool,
+        is_photo: bool,
+    ) -> ImageContextV2 {
+        ImageContextV2 {
+            detail: detail_knob_from_code(detail_code),
+            noise_sigma: sigma,
+            width: w,
+            height: h,
+            is_aa,
+            is_photo,
+            max_geom_err_px: geom_err_budget_for_detail(detail_code),
+        }
+    }
 
     #[test]
-    fn all_nine_presets_are_finite_and_monotonic_by_detail() {
-        for base in [0usize, 3, 6] {
-            let low = preset_v2(base);
-            let med = preset_v2(base + 1);
-            let high = preset_v2(base + 2);
+    fn adaptive_params_are_monotonic_in_detail() {
+        for (is_aa, is_photo) in [(false, false), (true, false), (true, true)] {
+            let low = derive_adaptive_params(ctx_for(0, 0.005, 1024, 1024, is_aa, is_photo));
+            let med = derive_adaptive_params(ctx_for(1, 0.005, 1024, 1024, is_aa, is_photo));
+            let high = derive_adaptive_params(ctx_for(2, 0.005, 1024, 1024, is_aa, is_photo));
             assert!(low.pixel_seg.lambda_final > med.pixel_seg.lambda_final);
             assert!(med.pixel_seg.lambda_final > high.pixel_seg.lambda_final);
             assert!(low.bezier.stat_thresh_final >= med.bezier.stat_thresh_final);
             assert!(med.bezier.stat_thresh_final >= high.bezier.stat_thresh_final);
-            assert!(high.pixel_seg.lambda_pre.is_finite());
+        }
+    }
+
+    #[test]
+    fn adaptive_params_scale_with_noise_sigma() {
+        let clean = derive_adaptive_params(ctx_for(2, 0.0, 1024, 1024, true, true));
+        let noisy = derive_adaptive_params(ctx_for(2, 0.025, 1024, 1024, true, true));
+        assert!(noisy.pixel_seg.lambda_pre > clean.pixel_seg.lambda_pre);
+        assert!(noisy.pixel_seg.lambda_final > clean.pixel_seg.lambda_final);
+        assert!(noisy.palette.cost_per_color > clean.palette.cost_per_color);
+        assert!(noisy.subpixel.lambda_f >= clean.subpixel.lambda_f);
+    }
+
+    #[test]
+    fn adaptive_params_scale_min_pixels_with_resolution() {
+        let small = derive_adaptive_params(ctx_for(2, 0.005, 128, 128, true, true));
+        let large = derive_adaptive_params(ctx_for(2, 0.005, 2000, 2000, true, true));
+        assert!(large.pixel_seg.min_num_pixels >= small.pixel_seg.min_num_pixels);
+    }
+
+    #[test]
+    fn adaptive_params_are_finite_for_extreme_inputs() {
+        for (w, h, sigma, detail) in [
+            (0, 0, 0.0, 0.0),
+            (1, 1, 0.5, 1.0),
+            (512, 512, f64::NAN, f64::INFINITY),
+        ] {
+            let p = derive_adaptive_params(ImageContextV2 {
+                detail,
+                noise_sigma: sigma,
+                width: w,
+                height: h,
+                is_aa: true,
+                is_photo: true,
+                max_geom_err_px: 0.0,
+            });
+            assert!(p.pixel_seg.lambda_pre.is_finite());
+            assert!(p.pixel_seg.lambda_final.is_finite());
+            assert!(p.bezier.stat_thresh_final.is_finite());
+            assert!(p.palette.cost_per_color.is_finite());
         }
     }
 }
