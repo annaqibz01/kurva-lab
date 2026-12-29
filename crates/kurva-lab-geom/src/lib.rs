@@ -9,6 +9,7 @@ pub mod edge_fitter;
 pub mod edge_smoother;
 pub mod exact_gm;
 pub(crate) mod geom_util;
+pub mod gradient_fit;
 pub mod graph_builder;
 
 pub use bezier_fitter::{BezierFitterParams, fit_contours, fit_contours_ex};
@@ -24,6 +25,7 @@ pub use corner_features::{CornerFeaturesV2, extract_corner_features_v2, is_sharp
 pub use edge_fitter::{fit_graph_edges, fit_graph_edges_adaptive};
 pub use edge_smoother::{TaubinParams, smooth_graph, smooth_graph_aa};
 pub use exact_gm::ExactGmEngine;
+pub use gradient_fit::fit_region_gradients;
 pub use graph_builder::{
     build_vector_graph, materialize_to_vector_image, split_graph_at_corners,
     sync_nodes_to_vector_image, sync_positions_to_vector_image,

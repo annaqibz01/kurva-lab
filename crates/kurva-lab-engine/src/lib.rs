@@ -13,7 +13,7 @@ use kurva_lab_core::{
 use kurva_lab_export::{export_ai, export_dxf, export_eps, export_pdf, export_svg};
 use kurva_lab_geom::{
     BezierFitterParams, BezierSplatParams, ContourSmootherParams, build_vector_graph,
-    fit_contours_ex, fit_graph_edges_adaptive, materialize_to_vector_image,
+    fit_contours_ex, fit_graph_edges_adaptive, fit_region_gradients, materialize_to_vector_image,
     refine_graph_bezier_splat_v2, smooth_contours, smooth_contours_aa, smooth_graph,
     smooth_graph_aa, trace_boundaries_ex,
 };
@@ -521,6 +521,9 @@ impl VectorEngine {
             }
         }
 
+        if self.exporter_settings.enable_gradients {
+            let _ = fit_region_gradients(&mut self.vector_image, &self.work_img, &pseg.seg_map);
+        }
         self.exporter_settings
             .set_num_vector_shapes(self.vector_image.regions.len());
         if self.engine_mode == EngineMode::VectorGraphV2 {

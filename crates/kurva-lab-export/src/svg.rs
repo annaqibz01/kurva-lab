@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use kurva_lab_core::{Color4, CurveReference, ExporterSettings, Vec2, VectorImage};
+use kurva_lab_core::{Color4, CurveReference, ExporterSettings, RegionGradient, Vec2, VectorImage};
 
 use crate::{compute_non_semantic_z_order, group_regions_by_color};
 
@@ -12,6 +12,50 @@ fn hex_rgb(c: Color4<u8>) -> String {
 
 fn hex_rgba(c: Color4<u8>) -> String {
     format!("{:02x}{:02x}{:02x}{:02x}", c.d[2], c.d[1], c.d[0], c.d[3])
+}
+
+/// Writes `<defs>` containing `userSpaceOnUse` 2-stop gradients for regions that have one.
+/// Returns `true` if any gradient was emitted.
+fn write_gradient_defs(vi: &VectorImage, out: &mut String) -> bool {
+    let mut has_any = false;
+    for (rid, reg) in vi.regions.iter().enumerate() {
+        let Some(grad) = reg.gradient else {
+            continue;
+        };
+        if !has_any {
+            out.push_str("\n<defs>");
+            has_any = true;
+        }
+        match grad {
+            RegionGradient::Linear {
+                x1,
+                y1,
+                x2,
+                y2,
+                c0,
+                c1,
+            } => {
+                let _ = write!(
+                    out,
+                    "\n<linearGradient id=\"g{rid}\" gradientUnits=\"userSpaceOnUse\" x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\"><stop offset=\"0%\" stop-color=\"#{}\"/><stop offset=\"100%\" stop-color=\"#{}\"/></linearGradient>",
+                    hex_rgb(c0),
+                    hex_rgb(c1)
+                );
+            }
+            RegionGradient::Radial { cx, cy, r, c0, c1 } => {
+                let _ = write!(
+                    out,
+                    "\n<radialGradient id=\"g{rid}\" gradientUnits=\"userSpaceOnUse\" cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{r:.2}\"><stop offset=\"0%\" stop-color=\"#{}\"/><stop offset=\"100%\" stop-color=\"#{}\"/></radialGradient>",
+                    hex_rgb(c0),
+                    hex_rgb(c1)
+                );
+            }
+        }
+    }
+    if has_any {
+        out.push_str("\n</defs>");
+    }
+    has_any
 }
 
 /// Computes an adaptive same-color stroke width that seals SVG anti-aliasing
@@ -77,6 +121,7 @@ pub fn export_svg(
 <svg width=\"{}pt\" height=\"{}pt\" viewBox=\"0 0 {} {}\" version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\">",
         pt_size.0, pt_size.1, vi.width, vi.height
     );
+    let has_grads = settings.enable_gradients && write_gradient_defs(vi, &mut out);
 
     if settings.use_z_order_stacking {
         let order = compute_non_semantic_z_order(vi, settings, 10);
@@ -89,11 +134,17 @@ pub fn export_svg(
             } else {
                 format!("{:.2}", color.d[3] as f64 / 255.0)
             };
-            let stroke_attrs = format_stroke_attrs(&rgb, color.d[3], settings, vi.width, vi.height);
-            let _ = write!(
-                out,
-                "\n<path fill=\"#{rgb}\"{stroke_attrs} opacity=\"{op}\" d=\""
-            );
+            let is_grad = has_grads && vi.regions[rid].gradient.is_some();
+            if is_grad {
+                let _ = write!(out, "\n<path fill=\"url(#g{rid})\" opacity=\"{op}\" d=\"");
+            } else {
+                let stroke_attrs =
+                    format_stroke_attrs(&rgb, color.d[3], settings, vi.width, vi.height);
+                let _ = write!(
+                    out,
+                    "\n<path fill=\"#{rgb}\"{stroke_attrs} opacity=\"{op}\" d=\""
+                );
+            }
             // Solid underlayer: do not cut compound holes inside parent shapes.
             let tol_sq = settings.max_geom_err_px * settings.max_geom_err_px;
             emit_region_path(vi, rid, false, tol_sq, &mut out);
@@ -114,10 +165,15 @@ pub fn export_svg(
             };
             let stroke_attrs = format_stroke_attrs(&rgb, color.d[3], settings, vi.width, vi.height);
             for rid in region_ids {
-                let _ = write!(
-                    out,
-                    "\n<path fill=\"#{rgb}\"{stroke_attrs} opacity=\"{op}\" d=\""
-                );
+                let is_grad = has_grads && vi.regions[rid].gradient.is_some();
+                if is_grad {
+                    let _ = write!(out, "\n<path fill=\"url(#g{rid})\" opacity=\"{op}\" d=\"");
+                } else {
+                    let _ = write!(
+                        out,
+                        "\n<path fill=\"#{rgb}\"{stroke_attrs} opacity=\"{op}\" d=\""
+                    );
+                }
                 emit_region_path(vi, rid, use_compound, tol_sq, &mut out);
                 out.push_str("Z\" />");
             }

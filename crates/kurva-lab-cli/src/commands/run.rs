@@ -48,12 +48,13 @@ struct RunArgs<'a> {
     is_aa: bool,
     classify_prng: bool,
     stroke: StrokeFlags,
+    gradients: bool,
 }
 
 fn parse_run_args(args: &[String]) -> RunArgs<'_> {
     if args.len() < 3 {
         eprintln!(
-            "usage: kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--engine v1|v2] [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--no-stack] [--stroke] [--no-stroke] [--stroke-width <w>]"
+            "usage: kurva-lab run <input.(bgra|png|jpg|bmp)> <output.svg> <preset_code|auto> [--engine v1|v2] [--detail low|med|high] [--fixed <k>] [--aa] [--classify-prng] [--no-stack] [--stroke] [--no-stroke] [--stroke-width <w>] [--gradients]"
         );
         std::process::exit(1);
     }
@@ -78,6 +79,7 @@ fn parse_run_args(args: &[String]) -> RunArgs<'_> {
         is_aa: false,
         classify_prng: false,
         stroke: StrokeFlags::default(),
+        gradients: false,
     };
     let mut i = 3;
     while i < args.len() {
@@ -110,6 +112,7 @@ fn parse_run_args(args: &[String]) -> RunArgs<'_> {
             "--aa" => parsed.is_aa = true,
             "--classify-prng" => parsed.classify_prng = true,
             "--no-stack" => parsed.stroke.no_stack = true,
+            "--gradients" => parsed.gradients = true,
             "--stroke" => {
                 parsed.stroke.with_stroke = true;
                 parsed.stroke.no_stroke = false;
@@ -151,6 +154,7 @@ pub fn run_single_image(args: &[String]) {
     };
     engine.load_bgra(&bgra, w, h);
     apply_exporter_flags(&mut engine, cfg.engine_mode, cfg.stroke);
+    engine.exporter_settings.enable_gradients = cfg.gradients;
     let (used_preset, used_fixed, used_k, used_aa) = if cfg.is_auto {
         let cls = engine.run_auto(&ext, cfg.detail_override);
         (

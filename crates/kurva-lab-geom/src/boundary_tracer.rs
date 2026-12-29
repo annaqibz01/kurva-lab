@@ -505,6 +505,7 @@ pub fn trace_boundaries_ex(pseg: &PixelSegmentation, is_aa: bool) -> VectorImage
                 curve_refs: Vec::new(),
                 is_hole: false,
                 is_shadowing: false,
+                gradient: None,
             }
         })
         .collect();
