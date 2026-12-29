@@ -94,6 +94,11 @@ pub struct BezierSplatParams {
     pub schneider_min_tol_px: f64,
     pub schneider_max_tol_px: f64,
     pub schneider_corner_cos_min: f64,
+
+    // Phase 10: sample fairing, wide-window tangents & global G2 clamped cubic spline (is_aa)
+    pub schneider_fair_iters: usize,
+    pub schneider_tangent_window: usize,
+    pub enable_global_g2: bool,
 }
 
 impl Default for BezierSplatParams {
@@ -149,6 +154,10 @@ impl Default for BezierSplatParams {
             schneider_min_tol_px: 0.35,
             schneider_max_tol_px: 1.00,
             schneider_corner_cos_min: 0.8660, // cos(30°)
+
+            schneider_fair_iters: 6,
+            schneider_tangent_window: 4,
+            enable_global_g2: true,
         }
     }
 }
