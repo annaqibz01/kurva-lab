@@ -111,7 +111,7 @@ fn sync_state_to_graph(graph: &mut VectorGraph, state: &mut [f64]) {
 }
 
 /// Computes signed areas for all faces in a **single pass** over `graph.edges`.
-fn compute_all_face_areas_fast(graph: &VectorGraph, out: &mut [f64]) {
+pub(crate) fn compute_all_face_areas_fast(graph: &VectorGraph, out: &mut [f64]) {
     out.fill(0.0);
     for edge in &graph.edges {
         let m = edge.nodes.len();

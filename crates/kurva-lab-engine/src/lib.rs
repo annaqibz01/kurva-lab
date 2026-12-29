@@ -14,8 +14,8 @@ use kurva_lab_export::{export_ai, export_dxf, export_eps, export_pdf, export_svg
 use kurva_lab_geom::{
     BezierFitterParams, BezierSplatParams, ContourSmootherParams, build_vector_graph,
     fit_contours_ex, fit_graph_edges_adaptive, materialize_to_vector_image,
-    refine_graph_bezier_splat, smooth_contours, smooth_contours_aa, smooth_graph, smooth_graph_aa,
-    trace_boundaries_ex,
+    refine_graph_bezier_splat_v2, smooth_contours, smooth_contours_aa, smooth_graph,
+    smooth_graph_aa, trace_boundaries_ex,
 };
 use kurva_lab_segment::{
     PixelSegmenterParams, SubPixelSegmenterParams, init_pixel_segmentation,
@@ -389,19 +389,31 @@ impl VectorEngine {
                 tm.smooth_ms = t_smooth.elapsed().as_secs_f64() * 1000.0;
 
                 let t_bez = Instant::now();
-                let region_colors: Vec<Color4<u8>> =
+                let mut region_colors: Vec<Color4<u8>> =
                     self.vector_image.regions.iter().map(|r| r.color).collect();
                 fit_graph_edges_adaptive(&mut graph, &bez_params, &region_colors);
                 tm.bezier_fit_ms = t_bez.elapsed().as_secs_f64() * 1000.0;
 
                 let t_splat = Instant::now();
-                if is_aa {
-                    refine_graph_bezier_splat(
+                let min_dim = self.work_img.width().min(self.work_img.height());
+                if min_dim > 64 {
+                    refine_graph_bezier_splat_v2(
                         &mut graph,
                         &self.work_img,
-                        &region_colors,
+                        &pseg.seg_map,
+                        &mut region_colors,
+                        is_aa,
+                        use_fixed_palette,
                         &BezierSplatParams::default(),
                     );
+                    for (reg, &col) in self
+                        .vector_image
+                        .regions
+                        .iter_mut()
+                        .zip(region_colors.iter())
+                    {
+                        reg.color = col;
+                    }
                 }
                 tm.splat_ms = t_splat.elapsed().as_secs_f64() * 1000.0;
 

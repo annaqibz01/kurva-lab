@@ -10,7 +10,9 @@ pub mod exact_gm;
 pub mod graph_builder;
 
 pub use bezier_fitter::{BezierFitterParams, fit_contours, fit_contours_ex};
-pub use bezier_splat::{BezierSplatParams, refine_graph_bezier_splat};
+pub use bezier_splat::{
+    BezierSplatParams, refine_graph_bezier_splat, refine_graph_bezier_splat_v2,
+};
 pub use boundary_tracer::{trace_boundaries, trace_boundaries_ex};
 pub use contour_smoother::{
     ContourSmootherParams, dot_gg, find_displacement_potential, is_probably_punctured_node,
