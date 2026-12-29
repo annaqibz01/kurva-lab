@@ -152,7 +152,23 @@ impl VectorEngine {
                 self_weight_penalty_high: pv.subpixel.self_weight_penalty_high,
                 use_clean_v2_shadow: true,
             };
-            let smooth = ContourSmootherParams::default();
+            let mut smooth = ContourSmootherParams {
+                measurement_types: pv.smooth.measurement_types,
+                prior_types: pv.smooth.prior_types,
+                prior_strengths: pv.smooth.prior_strengths,
+                length_penalty_weights: pv.smooth.length_penalty_weights,
+                do_puncture_corners: pv.smooth.do_puncture_corners,
+                is_enabled: pv.smooth.is_enabled,
+                ..ContourSmootherParams::default()
+            };
+            for i in 0..3 {
+                smooth.phases[i].cg_line_search_type = pv.smooth.cg_line_search_type;
+                smooth.phases[i].cg_iter_for_restart = pv.smooth.cg_iter_for_restart[i];
+                smooth.phases[i].cg_min_iter = pv.smooth.cg_min_iter[i];
+                smooth.phases[i].cg_max_iter = pv.smooth.cg_max_iter[i];
+                smooth.phases[i].cg_knock_out_count_down = pv.smooth.cg_knock_out_count_down;
+                smooth.phases[i].cg_min_eps = pv.smooth.cg_min_eps;
+            }
             let bez = BezierFitterParams {
                 max_iterations: pv.bezier.max_iterations,
                 stat_thresh_initial: pv.bezier.stat_thresh_initial,
