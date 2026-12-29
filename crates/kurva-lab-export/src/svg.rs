@@ -31,6 +31,7 @@ pub fn adaptive_stroke_width(width: usize, height: usize) -> f64 {
 
 fn format_stroke_attrs(
     rgb: &str,
+    path_alpha: u8,
     settings: &ExporterSettings,
     width: usize,
     height: usize,
@@ -39,6 +40,9 @@ fn format_stroke_attrs(
         return String::new();
     }
     let effective_width = if settings.stroke_width <= 0.0 {
+        if !settings.allow_adaptive_stroke || path_alpha <= 250 {
+            return String::new();
+        }
         adaptive_stroke_width(width, height)
     } else {
         settings.stroke_width
@@ -85,7 +89,7 @@ pub fn export_svg(
             } else {
                 format!("{:.2}", color.d[3] as f64 / 255.0)
             };
-            let stroke_attrs = format_stroke_attrs(&rgb, settings, vi.width, vi.height);
+            let stroke_attrs = format_stroke_attrs(&rgb, color.d[3], settings, vi.width, vi.height);
             let _ = write!(
                 out,
                 "\n<path fill=\"#{rgb}\"{stroke_attrs} opacity=\"{op}\" d=\""
@@ -106,7 +110,7 @@ pub fn export_svg(
             } else {
                 format!("{:.2}", color.d[3] as f64 / 255.0)
             };
-            let stroke_attrs = format_stroke_attrs(&rgb, settings, vi.width, vi.height);
+            let stroke_attrs = format_stroke_attrs(&rgb, color.d[3], settings, vi.width, vi.height);
             for rid in region_ids {
                 let _ = write!(
                     out,
@@ -322,7 +326,7 @@ mod tests {
             stroke_round_join: true,
             ..ExporterSettings::default()
         };
-        assert_eq!(format_stroke_attrs("000000", &settings, 16, 16), "");
+        assert_eq!(format_stroke_attrs("000000", 255, &settings, 16, 16), "");
     }
 
     #[test]
@@ -338,8 +342,18 @@ mod tests {
             ..ExporterSettings::default()
         };
         assert_eq!(
-            format_stroke_attrs("000000", &settings, 128, 128),
+            format_stroke_attrs("000000", 255, &settings, 128, 128),
             " stroke=\"#000000\" stroke-width=\"0.350\" stroke-linejoin=\"round\""
+        );
+        // Semi-transparent paths skip adaptive stroke to avoid alpha-blended halo bloat.
+        assert_eq!(format_stroke_attrs("803200", 128, &settings, 128, 128), "");
+        let sharp_settings = ExporterSettings {
+            allow_adaptive_stroke: false,
+            ..settings
+        };
+        assert_eq!(
+            format_stroke_attrs("143cb4", 255, &sharp_settings, 128, 128),
+            ""
         );
     }
 
@@ -349,10 +363,11 @@ mod tests {
             shape_stroking_mode: 0,
             stroke_width: 0.5,
             stroke_round_join: false,
+            allow_adaptive_stroke: false,
             ..ExporterSettings::default()
         };
         assert_eq!(
-            format_stroke_attrs("ff0000", &settings, 16, 16),
+            format_stroke_attrs("ff0000", 128, &settings, 16, 16),
             " stroke=\"#ff0000\" stroke-width=\"0.500\""
         );
     }

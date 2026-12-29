@@ -133,33 +133,50 @@ impl ExactGmEngine {
             self.rendered = vec![[0.0; 4]; total_px];
             self.grid = vec![PixelList::default(); total_px];
             self.active_cells.clear();
-            if let Some(sm) = seg_map
-                && sm.width() == nw
-                && sm.height() == nh
-            {
-                for (dst, &rid) in self
-                    .rendered
-                    .iter_mut()
-                    .zip(sm.map.data().iter())
-                    .take(total_px)
-                {
-                    if rid >= 0 && (rid as usize) < vi.regions.len() {
-                        let col = vi.regions[rid as usize].color;
-                        for (dc, &sc) in dst.iter_mut().zip(col.d.iter()) {
-                            *dc = sc as f32 * INV_255_GM;
+            self.cell_sse.resize(total_px, 0.0);
+            let img_data = img.data();
+            let sm_data = seg_map
+                .filter(|sm| sm.width() == nw && sm.height() == nh)
+                .map(|sm| sm.map.data());
+            let n_regs = vi.regions.len();
+            if total_px >= 65_536 {
+                use rayon::prelude::*;
+                self.rendered
+                    .par_iter_mut()
+                    .zip(self.cell_sse.par_iter_mut())
+                    .enumerate()
+                    .for_each(|(cell, (dst, sse_out))| {
+                        if let Some(sm) = sm_data {
+                            let rid = sm[cell];
+                            if rid >= 0 && (rid as usize) < n_regs {
+                                let col = vi.regions[rid as usize].color;
+                                for (dc, &sc) in dst.iter_mut().zip(col.d.iter()) {
+                                    *dc = sc as f32 * INV_255_GM;
+                                }
+                            }
+                        }
+                        *sse_out = Self::pixel_err_sq(*dst, img_data[cell]);
+                    });
+                self.total_sse = self.cell_sse.iter().copied().sum();
+            } else {
+                if let Some(sm) = sm_data {
+                    for (dst, &rid) in self.rendered.iter_mut().zip(sm.iter()).take(total_px) {
+                        if rid >= 0 && (rid as usize) < n_regs {
+                            let col = vi.regions[rid as usize].color;
+                            for (dc, &sc) in dst.iter_mut().zip(col.d.iter()) {
+                                *dc = sc as f32 * INV_255_GM;
+                            }
                         }
                     }
                 }
+                let mut sum_sse = 0.0_f64;
+                for cell in 0..total_px {
+                    let e = Self::pixel_err_sq(self.rendered[cell], img_data[cell]);
+                    self.cell_sse[cell] = e;
+                    sum_sse += e;
+                }
+                self.total_sse = sum_sse;
             }
-            self.cell_sse.resize(total_px, 0.0);
-            let img_data = img.data();
-            for cell in 0..total_px {
-                self.cell_sse[cell] = Self::pixel_err_sq(self.rendered[cell], img_data[cell]);
-            }
-            self.total_sse = kurva_lab_core::simd::sum_err_sq_rgba_batch(
-                &self.rendered[..total_px],
-                &img_data[..total_px],
-            );
         } else {
             // Sparse O(perimeter) reset: clear only previously touched cells.
             for &(_, _, cell) in &self.active_cells {
@@ -643,8 +660,11 @@ impl ExactGmEngine {
         grad: &mut [f64],
         px: usize,
         py: usize,
+        recompute_color: bool,
     ) {
-        self.compute_pixel_color(vi, img, px, py);
+        if recompute_color {
+            self.compute_pixel_color(vi, img, px, py);
+        }
         let cell = py * self.w + px;
         let mut cur = self.grid[cell].head;
         if cur == 0 {
@@ -798,7 +818,7 @@ impl ExactGmEngine {
                 if need_close {
                     self.close_pixel(vi, x as i32, y as i32);
                 }
-                self.find_pixel_gradient(vi, img, grad, x, y);
+                self.find_pixel_gradient(vi, img, grad, x, y, need_close);
             }
         }
         self.active_cells = active;

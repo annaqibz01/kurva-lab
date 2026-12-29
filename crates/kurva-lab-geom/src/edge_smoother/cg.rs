@@ -116,14 +116,18 @@ fn should_stop_cg(
     } else {
         delta / best_pot
     };
-    let (eff_rel_tol, eff_knock) = if n > 128 {
-        (opt.cg_rel_tol.max(1e-4), opt.cg_knock_out_count_down.min(4))
+    let (eff_rel_tol, eff_knock, eff_min_iter) = if n > 128 {
+        (
+            opt.cg_rel_tol.max(1e-4),
+            opt.cg_knock_out_count_down.min(4),
+            opt.cg_min_iter.min(10),
+        )
     } else {
-        (opt.cg_rel_tol, opt.cg_knock_out_count_down)
+        (opt.cg_rel_tol, opt.cg_knock_out_count_down, opt.cg_min_iter)
     };
     if rel < eff_rel_tol || (delta >= 0.0 && delta < opt.cg_abs_tol) {
         *knock_out += 1;
-        *knock_out > eff_knock && iter > opt.cg_min_iter
+        *knock_out > eff_knock && iter >= eff_min_iter
     } else {
         *knock_out = 0;
         false
@@ -221,7 +225,7 @@ fn try_quad_step(
     buf: &mut CgBuffers<'_>,
     probe: QuadProbe,
     gm_ctx: &mut Option<&mut GmCtx<'_>>,
-) -> (f64, f64) {
+) -> (f64, f64, bool) {
     let QuadProbe { h, f0, max_dir } = probe;
     for (s, &d) in buf.state.iter_mut().zip(buf.dir.iter()) {
         *s += h * d;
@@ -238,6 +242,7 @@ fn try_quad_step(
     let a = ((f2 - (f1 + f1)) + f0) / (h * (h + h));
     let mut delta = 0.0;
     let mut f3 = f0 + 1.0;
+    let mut evaluated_f3 = false;
     if a > 0.0 {
         delta = -((f2 - f0) / (h + h) + h * (a + a)) / (a + a);
         if ctx.opt.cg_max_step_size > 0.0 {
@@ -250,10 +255,11 @@ fn try_quad_step(
             }
             sync_state_to_graph(graph, buf.state);
             f3 = find_potential_graph(graph, vi, ctx.params, ctx.phase, gm_ctx.as_deref_mut());
+            evaluated_f3 = true;
         }
     }
 
-    let (mut best_pot, mut best_step) = (f0, 0.0);
+    let (mut best_pot, mut best_step, mut state_matches_best) = (f0, 0.0, false);
     if f1 < best_pot {
         best_pot = f1;
         best_step = h;
@@ -261,12 +267,14 @@ fn try_quad_step(
     if f2 < best_pot {
         best_pot = f2;
         best_step = 2.0 * h;
+        state_matches_best = !evaluated_f3;
     }
     if f3 < best_pot {
         best_pot = f3;
         best_step = 2.0 * h + delta;
+        state_matches_best = true;
     }
-    (best_step, best_pot)
+    (best_step, best_pot, state_matches_best)
 }
 
 fn backtrack_inversion(
@@ -322,7 +330,7 @@ fn guarded_line_search(
         buf.backup.copy_from_slice(buf.state);
         let f0 = cur_pot;
         let h = ls.eps;
-        let (best_step, best_pot) = try_quad_step(
+        let (best_step, best_pot, state_matches_best) = try_quad_step(
             graph,
             vi,
             ctx,
@@ -337,11 +345,13 @@ fn guarded_line_search(
             ls.eps = (h * 0.5).clamp(opt.cg_min_eps, opt.cg_max_eps);
             break;
         }
-        buf.state.copy_from_slice(buf.backup);
-        for (s, &d) in buf.state.iter_mut().zip(buf.dir.iter()) {
-            *s += best_step * d;
+        if !state_matches_best {
+            buf.state.copy_from_slice(buf.backup);
+            for (s, &d) in buf.state.iter_mut().zip(buf.dir.iter()) {
+                *s += best_step * d;
+            }
+            sync_state_to_graph(graph, buf.state);
         }
-        sync_state_to_graph(graph, buf.state);
 
         let (accepted_step, accepted_pot) =
             if !has_area_inversion_fast(graph, buf.init_areas, buf.area_buf) {

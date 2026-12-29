@@ -32,7 +32,7 @@ use crate::edge_smoother::compute_all_face_areas_fast;
 
 use color_solve::solve_global_region_colors;
 use edge_pass::{EdgeStageCtx, apply_split_proposals, run_edge_stage};
-use seam_junc::{JunctionCtx, relax_internal_seams_g1, relax_junctions};
+use seam_junc::{JunctionCtx, SeamCtx, relax_internal_seams_g1, relax_junctions};
 
 /// Configuration for [`refine_graph_bezier_splat_v2`].
 #[derive(Debug, Clone, Copy)]
@@ -100,7 +100,8 @@ impl Default for BezierSplatParams {
             split_min_chord: 9.0,
             split_rms_thresh: 0.22,
             split_min_rel_gain: 0.25,
-            // Disabled by default: purely geometric G1 rotation fights pixel-optimal LM curves (-0.92 dB on logo_aa).
+            // Opt-in: pixel-gated G1 reduces geometric regression (-0.92 -> -0.18..-0.44 dB on logo_aa)
+            // because smoothstep Oklab proxy still diverges slightly from rsvg-convert AA coverage.
             enable_seam_g1: false,
             seam_max_disp: 0.50,
             enable_joint_color: true,
@@ -136,6 +137,7 @@ pub fn refine_graph_bezier_splat_v2(
         params.enable_joint_color && !use_fixed_palette && params.color_solve_rounds > 0;
     let use_par = graph.edges.len() >= 16 && n_px >= 16_384;
 
+    let face_parent = graph.face_parent.clone();
     // Phase 1 + Phase 2a: 5x5 LM splat + Line<->Cubic + De Casteljau split proposals.
     let (proposals, color_terms) = run_edge_stage(
         graph,
@@ -143,6 +145,7 @@ pub fn refine_graph_bezier_splat_v2(
             src_img,
             seg_map,
             face_oklab: &face_oklab,
+            face_parent: &face_parent,
             is_aa,
             allow_topology_ops: true,
             collect_color_terms: run_color,
@@ -153,8 +156,18 @@ pub fn refine_graph_bezier_splat_v2(
     );
     apply_split_proposals(graph, proposals);
 
-    // Phase 2b: Coupled internal seam G1 tangent smoothing (opt-in, AA only, gentle kinks).
-    relax_internal_seams_g1(graph, is_aa, params);
+    // Phase 2b: Pixel-gated internal seam G1 tangent smoothing (AA only, gentle kinks).
+    relax_internal_seams_g1(
+        graph,
+        SeamCtx {
+            src_img,
+            seg_map,
+            face_oklab: &face_oklab,
+            face_parent: &face_parent,
+            is_aa,
+            params,
+        },
+    );
 
     // Phase 3: Sub-pixel junction relaxation with incident-face area guard.
     if params.enable_junction_relax {
@@ -197,6 +210,7 @@ pub fn refine_graph_bezier_splat_v2(
                     src_img,
                     seg_map,
                     face_oklab: &face_oklab,
+                    face_parent: &face_parent,
                     is_aa,
                     allow_topology_ops: false,
                     collect_color_terms: true,

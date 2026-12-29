@@ -501,6 +501,10 @@ impl VectorEngine {
 
         self.exporter_settings
             .set_num_vector_shapes(self.vector_image.regions.len());
+        if self.engine_mode == EngineMode::VectorGraphV2 {
+            self.exporter_settings.allow_adaptive_stroke =
+                is_aa || self.vector_image.regions.len() > 8;
+        }
         tm.total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
         tm
     }

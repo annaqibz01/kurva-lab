@@ -17,7 +17,7 @@ pub(super) struct SubSeg {
     pub int_sum_sq: [f32; 4],
     pub flags: u8,
     pub mean_color_f: [f32; 4],
-    pub interior_ch: [Vec<u8>; 4],
+    pub interior_hist: Option<Box<[[u32; 256]; 4]>>,
 }
 
 impl SubSeg {
@@ -33,8 +33,10 @@ impl SubSeg {
             self.flags = 0;
         }
         self.mean_color_f = [0.0; 4];
-        for ch in &mut self.interior_ch {
-            ch.clear();
+        if let Some(hist) = &mut self.interior_hist {
+            for ch in hist.iter_mut() {
+                ch.fill(0);
+            }
         }
     }
 
@@ -53,17 +55,34 @@ impl SubSeg {
         }
     }
 
+    #[inline]
+    pub(super) fn add_interior_sample_u8(&mut self, px: [u8; 4]) {
+        let hist = self
+            .interior_hist
+            .get_or_insert_with(|| Box::new([[0u32; 256]; 4]));
+        hist[0][px[0] as usize] += 1;
+        hist[1][px[1] as usize] += 1;
+        hist[2][px[2] as usize] += 1;
+        hist[3][px[3] as usize] += 1;
+    }
+
     pub(super) fn compute_median_color_f(&mut self) {
-        let mid = self.interior_ch[0].len() / 2;
+        let Some(hist) = &self.interior_hist else {
+            self.mean_color_f = [0.0; 4];
+            return;
+        };
+        let mid = self.interior_count / 2;
         for c in 0..4 {
-            let v = &mut self.interior_ch[c];
-            if v.is_empty() {
-                self.mean_color_f[c] = 0.0;
-                continue;
+            let mut acc = 0usize;
+            let mut med = 0u8;
+            for (bin, &cnt) in hist[c].iter().enumerate() {
+                acc += cnt as usize;
+                if acc > mid {
+                    med = bin as u8;
+                    break;
+                }
             }
-            let m = mid.min(v.len() - 1);
-            v.select_nth_unstable(m);
-            self.mean_color_f[c] = v[m] as f32 * INV_255_SP;
+            self.mean_color_f[c] = med as f32 * INV_255_SP;
         }
     }
 }
@@ -184,50 +203,54 @@ impl ExactSubPixelState {
     pub(super) fn renumber(&mut self, img: &Array2<Color4<u8>>) {
         self.flush_redirects();
         let (w, h) = (self.w, self.h);
-        let mut stack = Vec::with_capacity(1024);
+        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(1024);
         let mut new_id = 0i32;
-        for k in 0..(w * h) {
-            let old_id = self.map[k];
-            if old_id >= 0 {
-                let marker = !new_id;
-                stack.clear();
-                stack.push(k);
-                self.map[k] = marker;
-                while let Some(cur) = stack.pop() {
-                    let (cx, cy) = (cur % w, cur / w);
-                    if cx + 1 < w && self.map[cur + 1] == old_id {
-                        self.map[cur + 1] = marker;
-                        stack.push(cur + 1);
+        for y in 0..h {
+            let row = y * w;
+            for x in 0..w {
+                let k = row + x;
+                let old_id = self.map[k];
+                if old_id >= 0 {
+                    let marker = !new_id;
+                    stack.clear();
+                    stack.push((x, y, k));
+                    self.map[k] = marker;
+                    while let Some((cx, cy, cur)) = stack.pop() {
+                        if cx + 1 < w && self.map[cur + 1] == old_id {
+                            self.map[cur + 1] = marker;
+                            stack.push((cx + 1, cy, cur + 1));
+                        }
+                        if cx > 0 && self.map[cur - 1] == old_id {
+                            self.map[cur - 1] = marker;
+                            stack.push((cx - 1, cy, cur - 1));
+                        }
+                        if cy + 1 < h && self.map[cur + w] == old_id {
+                            self.map[cur + w] = marker;
+                            stack.push((cx, cy + 1, cur + w));
+                        }
+                        if cy > 0 && self.map[cur - w] == old_id {
+                            self.map[cur - w] = marker;
+                            stack.push((cx, cy - 1, cur - w));
+                        }
                     }
-                    if cx > 0 && self.map[cur - 1] == old_id {
-                        self.map[cur - 1] = marker;
-                        stack.push(cur - 1);
-                    }
-                    if cy + 1 < h && self.map[cur + w] == old_id {
-                        self.map[cur + w] = marker;
-                        stack.push(cur + w);
-                    }
-                    if cy > 0 && self.map[cur - w] == old_id {
-                        self.map[cur - w] = marker;
-                        stack.push(cur - w);
-                    }
+                    new_id += 1;
                 }
-                new_id += 1;
             }
-        }
-        for v in &mut self.map {
-            *v = !*v;
         }
         self.max_id = new_id - 1;
         let sz = new_id.max(0) as usize;
-        self.redir = (0..sz as i32).collect();
+        self.redir.clear();
+        self.redir.extend(0..sz as i32);
         self.redir_dirty = false;
         self.segs.resize(sz, SubSeg::default());
         for s in &mut self.segs {
             s.clear_keep_flags(false);
         }
-        for (k, &sid) in self.map.iter().enumerate() {
-            let uc = img.data()[k];
+        let img_data = img.data();
+        for (k, slot) in self.map.iter_mut().enumerate() {
+            let sid = !*slot;
+            *slot = sid;
+            let uc = img_data[k];
             let pf = [
                 uc.d[0] as f32 * INV_255_SP,
                 uc.d[1] as f32 * INV_255_SP,
@@ -261,38 +284,59 @@ impl ExactSubPixelState {
             (8, &NEIGHBORS8_I, &NEIGHBORS8_J)
         };
         let (w, h) = (self.w, self.h);
+        let pad = if u24 { 2usize } else { 1usize };
+        let mut offsets = [0isize; 24];
+        for d in 0..n_dirs {
+            offsets[d] = dj[d] as isize * w as isize + di[d] as isize;
+        }
+        let img_data = img.data();
+
         for y in 0..h {
+            let y_interior = y >= pad && y + pad < h;
+            let row = y * w;
             for x in 0..w {
-                let k = x + y * w;
+                let k = row + x;
                 let sid = self.map[k];
-                let mut is_bnd = false;
-                for d in 0..n_dirs {
-                    let nx = x as i32 + di[d];
-                    let ny = y as i32 + dj[d];
-                    if nx < 0 || nx >= w as i32 || ny < 0 || ny >= h as i32 {
-                        continue;
+                let s = &mut self.segs[sid as usize];
+                let is_bnd = if y_interior && x >= pad && x + pad < w {
+                    let mut bnd = false;
+                    let ki = k as isize;
+                    for &off in &offsets[..n_dirs] {
+                        let nk = (ki + off) as usize;
+                        if self.map[nk] != sid {
+                            s.boundary_pixels.push(nk);
+                            bnd = true;
+                        }
                     }
-                    let nk = nx as usize + ny as usize * w;
-                    if self.map[nk] != sid {
-                        self.segs[sid as usize].boundary_pixels.push(nk);
-                        is_bnd = true;
+                    bnd
+                } else {
+                    let mut bnd = false;
+                    for d in 0..n_dirs {
+                        let nx = x as i32 + di[d];
+                        let ny = y as i32 + dj[d];
+                        if nx < 0 || nx >= w as i32 || ny < 0 || ny >= h as i32 {
+                            continue;
+                        }
+                        let nk = nx as usize + ny as usize * w;
+                        if self.map[nk] != sid {
+                            s.boundary_pixels.push(nk);
+                            bnd = true;
+                        }
                     }
-                }
-                let uc = *img.get(x, y);
+                    bnd
+                };
+                let uc = img_data[k];
                 let pf = [
                     uc.d[0] as f32 * INV_255_SP,
                     uc.d[1] as f32 * INV_255_SP,
                     uc.d[2] as f32 * INV_255_SP,
                     uc.d[3] as f32 * INV_255_SP,
                 ];
-                let s = &mut self.segs[sid as usize];
                 s.add_pixel_f(pf);
                 if !is_bnd {
                     s.add_interior_f(pf);
                     if !use_pal {
-                        for c in 0..4 {
-                            s.interior_ch[c].push(uc.d[c]);
-                        }
+                        s.add_interior_sample_u8(uc.d);
                     }
                 } else {
                     s.boundary_pixels.push(k);
@@ -312,9 +356,6 @@ impl ExactSubPixelState {
                     }
                 } else {
                     s.compute_median_color_f();
-                }
-                for ch in &mut s.interior_ch {
-                    ch.clear();
                 }
             }
         }

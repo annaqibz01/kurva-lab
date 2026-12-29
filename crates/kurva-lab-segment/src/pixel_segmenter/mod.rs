@@ -155,6 +155,7 @@ pub fn run_over_segmentation(
 
     let mut row_active = vec![true; h];
     let mut next_active = vec![false; h];
+    let mut row_has_boundary = vec![true; h];
     for iter in 0..params.max_iterations {
         let cfg = PairConfig {
             cur_lam,
@@ -164,42 +165,73 @@ pub fn run_over_segmentation(
             spp,
         };
         next_active.fill(false);
+        let mut any_changed = false;
         for y in 0..h {
             let has_down = y + 1 < h;
-            if !row_active[y] && !(has_down && row_active[y + 1]) {
+            if !row_has_boundary[y] || (!row_active[y] && !(has_down && row_active[y + 1])) {
                 continue;
             }
             let row = y * w;
             let mut changed = false;
+            let mut saw_boundary = false;
             for x in 0..w {
                 let k = row + x;
-                let mut s1 = st.id_of_compress(k) as usize;
+                let mut s1 = if st.redir_dirty {
+                    st.id_of_compress(k) as usize
+                } else {
+                    st.map[k] as usize
+                };
                 if x + 1 < w {
-                    let s2 = st.id_of_compress(k + 1) as usize;
-                    if s2 != s1 && consider_pair(&mut st, &colors, (k, k + 1), (s1, s2), cfg) {
-                        s1 = st.id_of_compress(k) as usize;
-                        changed = true;
+                    let s2 = if st.redir_dirty {
+                        st.id_of_compress(k + 1) as usize
+                    } else {
+                        st.map[k + 1] as usize
+                    };
+                    if s2 != s1 {
+                        saw_boundary = true;
+                        if consider_pair(&mut st, &colors, (k, k + 1), (s1, s2), cfg) {
+                            s1 = st.id_of_compress(k) as usize;
+                            changed = true;
+                        }
                     }
                 }
                 if has_down {
-                    let s2 = st.id_of_compress(k + w) as usize;
-                    if s2 != s1 && consider_pair(&mut st, &colors, (k, k + w), (s1, s2), cfg) {
-                        changed = true;
+                    let s2 = if st.redir_dirty {
+                        st.id_of_compress(k + w) as usize
+                    } else {
+                        st.map[k + w] as usize
+                    };
+                    if s2 != s1 {
+                        saw_boundary = true;
+                        if consider_pair(&mut st, &colors, (k, k + w), (s1, s2), cfg) {
+                            changed = true;
+                        }
                     }
                 }
             }
+            row_has_boundary[y] = saw_boundary;
             if changed {
+                any_changed = true;
                 next_active[y] = true;
                 if y > 0 {
                     next_active[y - 1] = true;
+                    row_has_boundary[y - 1] = true;
                 }
                 if has_down {
                     next_active[y + 1] = true;
+                    row_has_boundary[y + 1] = true;
                 }
             }
         }
-        if (iter + 1) % step_mod == 0 {
-            st.update_statistics(&colors);
+        if (iter + 1) % step_mod == 0 && (st.redir_dirty || st.did_swap) {
+            if st.did_swap {
+                st.update_statistics(&colors);
+            } else {
+                st.update_statistics_no_split(&colors);
+            }
+        }
+        if !any_changed && cur_lam == lam_fin {
+            break;
         }
         let prev_lam = cur_lam;
         let nxt = cur_lam * lam_mult;
@@ -211,10 +243,13 @@ pub fn run_over_segmentation(
         }
     }
 
-    st.update_statistics(&colors);
-    if st.max_id >= 0 {
-        run_rag_merge(&mut st, lam_fin, params.min_num_pixels, spw, spp);
+    if st.did_swap {
         st.update_statistics(&colors);
+    } else if st.redir_dirty {
+        st.update_statistics_no_split(&colors);
+    }
+    if st.max_id >= 0 && run_rag_merge(&mut st, lam_fin, params.min_num_pixels, spw, spp) > 0 {
+        st.update_statistics_no_split(&colors);
     }
     st.write_back(pseg);
 }
