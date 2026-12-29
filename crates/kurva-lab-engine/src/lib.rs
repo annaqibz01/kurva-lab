@@ -447,14 +447,14 @@ impl VectorEngine {
         let _ = run_classify_prng_pass;
         // Clean digital logos (σ_n < 0.2 * Oklab JND) skip bilateral denoising to preserve crisp corners.
         const CLEAN_NOISE_SKIP_SIGMA: f32 = 0.004;
-        const BILATERAL_SIGMA_S: f64 = 1.2; // 5x5 kernel half-width 2 / 1.65
-        const BILATERAL_SIGMA_R_LEGACY: f64 = 0.035;
+        const BILATERAL_SIGMA_S: f32 = 1.2; // 5x5 kernel half-width 2 / 1.65
+        const BILATERAL_SIGMA_R_LEGACY: f32 = 0.035;
         let use_bilateral =
             !use_fixed_palette && self.work_img.width().min(self.work_img.height()) > 64;
         let (apply_bilateral, sigma_r) = match self.engine_mode {
             EngineMode::LegacyV1_1 => (use_bilateral, BILATERAL_SIGMA_R_LEGACY),
             EngineMode::VectorGraphV2 => {
-                let adaptive_r = (2.5 * noise_sigma as f64).clamp(0.015, 0.065);
+                let adaptive_r = (2.5_f32 * noise_sigma).clamp(0.015_f32, 0.065_f32);
                 (
                     use_bilateral && noise_sigma >= CLEAN_NOISE_SKIP_SIGMA,
                     adaptive_r,
