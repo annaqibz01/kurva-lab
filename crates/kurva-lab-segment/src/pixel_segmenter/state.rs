@@ -90,7 +90,7 @@ impl ExactSegState {
             }
             *v = *r;
         }
-        self.reset_stats_from_map(colors, new_id);
+        self.reset_stats_from_map(colors, new_id, false);
         self.did_swap = false;
     }
 
