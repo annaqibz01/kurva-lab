@@ -37,6 +37,7 @@ pub(super) struct EdgeStageCtx<'a> {
     pub src_img: &'a Array2<Color4<u8>>,
     pub seg_map: &'a PixelMap,
     pub face_oklab: &'a [[f32; 4]],
+    pub face_parent: &'a [i32],
     pub is_aa: bool,
     pub allow_topology_ops: bool,
     pub collect_color_terms: bool,
@@ -289,6 +290,26 @@ fn handle_cubic_prim(
     scratch.band = band;
 }
 
+pub(super) fn resolve_effective_faces(edge: &SharedEdge, face_parent: &[i32]) -> Option<(i32, i32)> {
+    if !edge.is_border && edge.left_face >= 0 && edge.right_face >= 0 {
+        return Some((edge.left_face, edge.right_face));
+    }
+    if !edge.is_closed_loop {
+        return None;
+    }
+    match (edge.left_face, edge.right_face) {
+        (l, r) if l < 0 && r >= 0 => {
+            let parent = face_parent.get(r as usize).copied().unwrap_or(-1);
+            (parent >= 0).then_some((parent, r))
+        }
+        (l, r) if r < 0 && l >= 0 => {
+            let parent = face_parent.get(l as usize).copied().unwrap_or(-1);
+            (parent >= 0).then_some((l, parent))
+        }
+        _ => None,
+    }
+}
+
 fn process_edge_pass(
     edge_idx: usize,
     edge: &mut SharedEdge,
@@ -300,10 +321,10 @@ fn process_edge_pass(
         proposals: Vec::new(),
         color_term: None,
     };
-    if edge.is_border || edge.left_face < 0 || edge.right_face < 0 {
+    let Some((eff_left, eff_right)) = resolve_effective_faces(edge, stage.face_parent) else {
         return out;
-    }
-    let (lf, rf) = (edge.left_face as usize, edge.right_face as usize);
+    };
+    let (lf, rf) = (eff_left as usize, eff_right as usize);
     let (Some(&cl_ok), Some(&cr_ok)) = (stage.face_oklab.get(lf), stage.face_oklab.get(rf)) else {
         return out;
     };
@@ -320,8 +341,8 @@ fn process_edge_pass(
     let band_inp = BandInput {
         src_img: stage.src_img,
         seg_map: stage.seg_map,
-        left_face: edge.left_face,
-        right_face: edge.right_face,
+        left_face: eff_left,
+        right_face: eff_right,
         contrast,
         is_aa: stage.is_aa,
         params: stage.params,

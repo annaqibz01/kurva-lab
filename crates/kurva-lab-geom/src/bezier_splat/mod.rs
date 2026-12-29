@@ -136,6 +136,7 @@ pub fn refine_graph_bezier_splat_v2(
         params.enable_joint_color && !use_fixed_palette && params.color_solve_rounds > 0;
     let use_par = graph.edges.len() >= 16 && n_px >= 16_384;
 
+    let face_parent = graph.face_parent.clone();
     // Phase 1 + Phase 2a: 5x5 LM splat + Line<->Cubic + De Casteljau split proposals.
     let (proposals, color_terms) = run_edge_stage(
         graph,
@@ -143,6 +144,7 @@ pub fn refine_graph_bezier_splat_v2(
             src_img,
             seg_map,
             face_oklab: &face_oklab,
+            face_parent: &face_parent,
             is_aa,
             allow_topology_ops: true,
             collect_color_terms: run_color,
@@ -197,6 +199,7 @@ pub fn refine_graph_bezier_splat_v2(
                     src_img,
                     seg_map,
                     face_oklab: &face_oklab,
+                    face_parent: &face_parent,
                     is_aa,
                     allow_topology_ops: false,
                     collect_color_terms: true,

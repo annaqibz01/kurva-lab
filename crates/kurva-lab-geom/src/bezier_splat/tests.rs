@@ -791,3 +791,21 @@ fn junction_relaxation_moves_corner_and_guards_inversion() {
     );
     assert!(graph.nodes[1].pos.sub(graph.nodes[1].init_pos).norm() <= 0.55 + 1e-9);
 }
+
+#[test]
+fn enclosed_closed_loop_resolves_parent_face() {
+    use super::edge_pass::resolve_effective_faces;
+    let closed = make_edge(0, -1, 1, true, vec![], vec![NodeId(0), NodeId(1), NodeId(0)]);
+    let mut border_closed = closed.clone();
+    border_closed.is_border = true;
+    border_closed.is_closed_loop = true;
+    // With a valid enclosing parent face, the closed loop resolves to (parent, inner).
+    assert_eq!(resolve_effective_faces(&border_closed, &[-1, 0]), Some((0, 1)));
+    // Top-level island with no enclosing parent remains skipped.
+    assert_eq!(resolve_effective_faces(&border_closed, &[-1, -1]), None);
+    // Open border edge is never remapped.
+    let mut open = border_closed;
+    open.is_closed_loop = false;
+    assert_eq!(resolve_effective_faces(&open, &[-1, 0]), None);
+}
+
