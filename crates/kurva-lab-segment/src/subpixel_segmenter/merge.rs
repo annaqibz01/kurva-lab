@@ -183,25 +183,22 @@ impl ExactSubPixelState {
         if pal.is_empty() {
             return;
         }
+        use kurva_lab_core::oklab;
+        let pal_ok: Vec<[f32; 4]> = pal
+            .colors
+            .iter()
+            .map(|&c| oklab::bgra_f32_to_oklaba_f32(c))
+            .collect();
         for y in 0..self.h {
             for x in 0..self.w {
                 let sid = self.id_of(self.map[x + y * self.w]) as usize;
                 let s = &mut self.segs[sid];
                 if s.palette_idx < 0 && s.interior_count >= min_interior_px {
+                    let s_ok = oklab::bgra_f32_to_oklaba_f32(Color4 { d: s.mean_color_f });
                     let mut best_p = 0usize;
-                    let c0 = pal.colors[0].d;
-                    let d0 = s.mean_color_f[0] - c0[0];
-                    let d1 = s.mean_color_f[1] - c0[1];
-                    let d2 = s.mean_color_f[2] - c0[2];
-                    let d3 = s.mean_color_f[3] - c0[3];
-                    let mut best_d = d0 * d0 + 0.0_f32 + d1 * d1 + d2 * d2 + d3 * d3;
-                    for (p, cp_col) in pal.colors.iter().enumerate().skip(1) {
-                        let cp = cp_col.d;
-                        let e0 = s.mean_color_f[0] - cp[0];
-                        let e1 = s.mean_color_f[1] - cp[1];
-                        let e2 = s.mean_color_f[2] - cp[2];
-                        let e3 = s.mean_color_f[3] - cp[3];
-                        let ed = e3 * e3 + e2 * e2 + e1 * e1 + e0 * e0 + 0.0_f32;
+                    let mut best_d = oklab::oklaba_dist_sq_f32(s_ok, pal_ok[0]);
+                    for (p, &cp_ok) in pal_ok.iter().enumerate().skip(1) {
+                        let ed = oklab::oklaba_dist_sq_f32(s_ok, cp_ok);
                         if ed < best_d {
                             best_d = ed;
                             best_p = p;

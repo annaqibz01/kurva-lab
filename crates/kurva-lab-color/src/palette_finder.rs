@@ -46,6 +46,59 @@ pub fn randomize_color() -> Color4<f32> {
     Color4::new(c0, c1, c2, 1.0_f32)
 }
 
+#[inline]
+fn oklab_bin_idx(cf: [f32; 4]) -> usize {
+    let bl = (cf[0].clamp(0.0, 0.9999) * 16.0) as usize;
+    let ba = (((cf[1] + 0.4) / 0.8).clamp(0.0, 0.9999) * 16.0) as usize;
+    let bb = (((cf[2] + 0.4) / 0.8).clamp(0.0, 0.9999) * 16.0) as usize;
+    (bl << 8) | (ba << 4) | bb
+}
+
+/// Deterministic dominant-color seed computed directly in perceptual Oklab `[L, a, b, alpha]`.
+fn find_dominant_oklab_seed(
+    px: &[[f32; 4]],
+    weights: &[f32],
+    is_aa: bool,
+    step: usize,
+) -> [f32; 4] {
+    let mut bin_w = vec![0.0_f64; 4096];
+    let mut bin_sum = vec![[0.0_f64; 4]; 4096];
+    let mut best_bin = 0usize;
+    let mut best_w = -1.0_f64;
+    let sample_len = px.len().div_ceil(step);
+    for si in 0..sample_len {
+        let idx = si * step;
+        let cf = px[idx];
+        let w = if is_aa {
+            weights[idx].max(0.0) as f64
+        } else {
+            1.0_f64
+        };
+        let bi = oklab_bin_idx(cf);
+        bin_w[bi] += w;
+        let s = &mut bin_sum[bi];
+        s[0] += w * cf[0] as f64;
+        s[1] += w * cf[1] as f64;
+        s[2] += w * cf[2] as f64;
+        s[3] += w * cf[3] as f64;
+        if bin_w[bi] > best_w {
+            best_w = bin_w[bi];
+            best_bin = bi;
+        }
+    }
+    if best_w <= 0.0 {
+        return px[0];
+    }
+    let inv = 1.0 / best_w;
+    let s = bin_sum[best_bin];
+    [
+        (s[0] * inv) as f32,
+        (s[1] * inv) as f32,
+        (s[2] * inv) as f32,
+        (s[3] * inv) as f32,
+    ]
+}
+
 /// Deterministic farthest-first `k-means++` seeding in Oklab `[L, a, b, alpha]` space.
 ///
 /// Samples up to `8192` evenly spaced pixels so seeding stays O(1 ms) on megapixel images
@@ -55,23 +108,18 @@ fn seed_centers_kmeans_pp(
     px: &[[f32; 4]],
     weights: &[f32],
     is_aa: bool,
-    peak_colors: &[Color4<u8>],
 ) -> Vec<[f32; 4]> {
     let n = px.len();
     let mut centers = Vec::with_capacity(k);
     if n == 0 || k == 0 {
         return centers;
     }
-    if let Some(&first_peak) = peak_colors.first() {
-        centers.push(oklab::bgra_f32_to_oklaba_f32(first_peak.to_f32()));
-    } else {
-        centers.push(px[0]);
-    }
+    let step = (n / 8192).max(1);
+    centers.push(find_dominant_oklab_seed(px, weights, is_aa, step));
     if k == 1 {
         return centers;
     }
 
-    let step = (n / 8192).max(1);
     let sample_len = n.div_ceil(step);
     let mut min_d2 = vec![f32::MAX; sample_len];
 
@@ -189,7 +237,7 @@ impl PaletteFinder {
         }
         let n = px.len();
         let _ = seed;
-        let mut centers = seed_centers_kmeans_pp(k, px, weights, is_aa, &self.peak_colors);
+        let mut centers = seed_centers_kmeans_pp(k, px, weights, is_aa);
 
         let mut assign = vec![0usize; n];
         let mut sum_c = vec![[0.0_f64; 4]; k];
@@ -633,12 +681,29 @@ mod tests {
                 px.push(bg2);
             }
         }
-        let centers =
-            seed_centers_kmeans_pp(2, &px, &[], false, &[Color4::new(240, 240, 240, 255)]);
+        let centers = seed_centers_kmeans_pp(2, &px, &[], false);
         assert_eq!(centers.len(), 2);
         assert!(
             oklab::oklaba_dist_sq_f32(centers[1], accent) < 1e-6,
             "expected second seed to pick rare red accent"
+        );
+    }
+
+    #[test]
+    fn kmeans_pp_seeds_dominant_oklab_peak_first() {
+        let outlier = oklab::bgra_u8_to_oklaba_f32(Color4::new(0, 0, 255, 255));
+        let dominant = oklab::bgra_u8_to_oklaba_f32(Color4::new(30, 120, 40, 255));
+        let mut px = vec![outlier];
+        px.extend(std::iter::repeat_n(dominant, 99));
+        let centers = seed_centers_kmeans_pp(2, &px, &[], false);
+        assert_eq!(centers.len(), 2);
+        assert!(
+            oklab::oklaba_dist_sq_f32(centers[0], dominant) < 1e-6,
+            "expected dominant Oklab bin to be chosen as first seed"
+        );
+        assert!(
+            oklab::oklaba_dist_sq_f32(centers[1], outlier) < 1e-6,
+            "expected outlier to be chosen as second seed"
         );
     }
 }
