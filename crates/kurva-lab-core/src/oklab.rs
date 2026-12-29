@@ -196,4 +196,29 @@ mod tests {
         let d2 = oklaba_dist_sq_f32(black, white);
         assert!((d2 - 1.0).abs() < 1e-4, "expected ~1.0, got {d2}");
     }
+
+    #[test]
+    fn srgb_cube_boundary_fits_oklab_gamut_bounds() {
+        let steps: [u8; 9] = [0, 32, 64, 96, 128, 160, 192, 224, 255];
+        for &r in &steps {
+            for &g in &steps {
+                for &b in &steps {
+                    if r != 0 && r != 255 && g != 0 && g != 255 && b != 0 && b != 255 {
+                        continue;
+                    }
+                    let lab = bgra_u8_to_oklaba_f32(Color4::new(b, g, r, 255));
+                    assert!(
+                        lab[1] >= OKLAB_A_MIN && lab[1] <= OKLAB_A_MAX,
+                        "a={} out of bounds [{OKLAB_A_MIN}, {OKLAB_A_MAX}] for RGB({r},{g},{b})",
+                        lab[1]
+                    );
+                    assert!(
+                        lab[2] >= OKLAB_B_MIN && lab[2] <= OKLAB_B_MAX,
+                        "b={} out of bounds [{OKLAB_B_MIN}, {OKLAB_B_MAX}] for RGB({r},{g},{b})",
+                        lab[2]
+                    );
+                }
+            }
+        }
+    }
 }

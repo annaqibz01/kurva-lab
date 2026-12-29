@@ -49,8 +49,10 @@ pub fn randomize_color() -> Color4<f32> {
 #[inline]
 fn oklab_bin_idx(cf: [f32; 4]) -> usize {
     let bl = (cf[0].clamp(0.0, 0.9999) * 16.0) as usize;
-    let ba = (((cf[1] + 0.4) / 0.8).clamp(0.0, 0.9999) * 16.0) as usize;
-    let bb = (((cf[2] + 0.4) / 0.8).clamp(0.0, 0.9999) * 16.0) as usize;
+    let ba =
+        (((cf[1] - oklab::OKLAB_A_MIN) / oklab::OKLAB_A_SPAN).clamp(0.0, 0.9999) * 16.0) as usize;
+    let bb =
+        (((cf[2] - oklab::OKLAB_B_MIN) / oklab::OKLAB_B_SPAN).clamp(0.0, 0.9999) * 16.0) as usize;
     (bl << 8) | (ba << 4) | bb
 }
 

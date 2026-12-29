@@ -1,12 +1,71 @@
 //! `EdgeImage` and 4D `ColorHistogram` matching `data_structures.cpp`.
 
-use kurva_lab_core::{Array2, Color4};
+use kurva_lab_core::{Array2, Color4, oklab};
+
+/// Target number of interior samples for deterministic MAD Laplacian noise estimation.
+const NOISE_SAMPLE_TARGET: usize = 16_384;
+/// Normalizer for the 5-point 2D discrete Laplacian `[4, -1, -1, -1, -1]`: `sqrt(16 + 4) = sqrt(20)`.
+const LAPLACIAN_NORM: f32 = 4.472_136_f32;
+/// Consistency constant relating MAD to standard deviation for a Gaussian distribution.
+const MAD_TO_SIGMA: f32 = 1.482_6_f32;
+/// Multiplier converting estimated Oklab noise sigma into the Cauchy edge half-weight threshold.
+const EDGE_NOISE_SIGMA_MULT: f32 = 2.5_f32;
+
+/// Estimates the perceptual Oklab noise floor (`σ_n`) using the robust median absolute deviation
+/// (MAD) of the 4-neighbor high-pass discrete Laplacian on a deterministic interior stride sample.
+pub fn estimate_noise_sigma_oklab(src: &Array2<Color4<u8>>) -> f32 {
+    let w = src.width();
+    let h = src.height();
+    if w < 3 || h < 3 {
+        return 0.0;
+    }
+    let inner_w = w - 2;
+    let inner_h = h - 2;
+    let total_inner = inner_w * inner_h;
+    let stride = (total_inner / NOISE_SAMPLE_TARGET).max(1);
+    let data = src.data();
+
+    let mut mags = Vec::with_capacity(total_inner.div_ceil(stride));
+    let mut idx = 0usize;
+    while idx < total_inner {
+        let iy = idx / inner_w;
+        let ix = idx - iy * inner_w;
+        let x = ix + 1;
+        let y = iy + 1;
+        let row = y * w;
+        let c = oklab::bgra_u8_to_oklaba_f32(data[row + x]);
+        let n = oklab::bgra_u8_to_oklaba_f32(data[row - w + x]);
+        let s = oklab::bgra_u8_to_oklaba_f32(data[row + w + x]);
+        let l = oklab::bgra_u8_to_oklaba_f32(data[row + x - 1]);
+        let r = oklab::bgra_u8_to_oklaba_f32(data[row + x + 1]);
+
+        let dl = 4.0 * c[0] - (n[0] + s[0] + l[0] + r[0]);
+        let da = 4.0 * c[1] - (n[1] + s[1] + l[1] + r[1]);
+        let db = 4.0 * c[2] - (n[2] + s[2] + l[2] + r[2]);
+        let mag = (dl * dl + da * da + db * db).sqrt() / LAPLACIAN_NORM;
+        if mag.is_finite() {
+            mags.push(mag);
+        }
+        idx += stride;
+    }
+
+    if mags.is_empty() {
+        return 0.0;
+    }
+    let mid = mags.len() / 2;
+    let (_, median, _) = mags.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+    (*median * MAD_TO_SIGMA).max(0.0)
+}
 
 #[derive(Debug, Clone)]
 pub struct EdgeImage {
     pub edge_data: Array2<u8>,
     pub edge_weight_scale: f64,
     pub edge_weight_floor: f64,
+    /// Populated only by `update_oklab_adaptive` (`VectorGraphV2`). Empty in `LegacyV1_1`.
+    pub adaptive_weights: Vec<f32>,
+    /// Last estimated Oklab noise sigma (`σ_n`) from `update_oklab_adaptive`.
+    pub noise_sigma: f32,
 }
 
 impl Default for EdgeImage {
@@ -15,6 +74,8 @@ impl Default for EdgeImage {
             edge_data: Array2::default(),
             edge_weight_scale: 42.0,
             edge_weight_floor: 0.0032,
+            adaptive_weights: Vec::new(),
+            noise_sigma: 0.0,
         }
     }
 }
@@ -23,6 +84,8 @@ impl EdgeImage {
     pub fn update(&mut self, src: &Array2<Color4<u8>>) {
         use rayon::prelude::*;
 
+        self.adaptive_weights.clear();
+        self.noise_sigma = 0.0;
         let w = src.width();
         let h = src.height();
         if w == 0 || h == 0 {
@@ -78,8 +141,86 @@ impl EdgeImage {
         }
     }
 
+    /// Computes noise-adaptive perceptual Oklab Cauchy edge weights (`VectorGraphV2`).
+    /// Returns the estimated Oklab noise sigma (`σ_n`) so callers can reuse it for denoising.
+    pub fn update_oklab_adaptive(&mut self, src: &Array2<Color4<u8>>) -> f32 {
+        use rayon::prelude::*;
+
+        let w = src.width();
+        let h = src.height();
+        if w == 0 || h == 0 {
+            self.adaptive_weights.clear();
+            self.noise_sigma = 0.0;
+            return 0.0;
+        }
+        let sigma_n = estimate_noise_sigma_oklab(src);
+        self.noise_sigma = sigma_n;
+        let denom = (EDGE_NOISE_SIGMA_MULT * sigma_n).max(oklab::OKLAB_JND);
+        let inv_denom = 1.0_f32 / denom;
+        let floor = self.edge_weight_floor as f32;
+
+        self.edge_data.reset(w, h);
+        self.adaptive_weights.resize(w * h, 1.0_f32);
+        let data = src.data();
+        let out_u8 = self.edge_data.data_mut();
+        let out_w = &mut self.adaptive_weights;
+
+        let compute_row = |y: usize, u8_row: &mut [u8], w_row: &mut [f32]| {
+            let y1 = if y != 0 { y - 1 } else { (h - 1).min(y + 1) };
+            let y2 = if y < h - 1 {
+                y + 1
+            } else {
+                y.saturating_sub(1)
+            };
+            let row = y * w;
+            let row1 = y1 * w;
+            let row2 = y2 * w;
+            for x in 0..w {
+                let x1 = if x != 0 { x - 1 } else { (w - 1).min(x + 1) };
+                let x2 = if x < w - 1 {
+                    x + 1
+                } else {
+                    x.saturating_sub(1)
+                };
+                let c = oklab::bgra_u8_to_oklaba_f32(data[row + x]);
+                let d1 = oklab::oklaba_dist_sq_f32(c, oklab::bgra_u8_to_oklaba_f32(data[row1 + x]));
+                let d2 = oklab::oklaba_dist_sq_f32(c, oklab::bgra_u8_to_oklaba_f32(data[row2 + x]));
+                let d3 = oklab::oklaba_dist_sq_f32(c, oklab::bgra_u8_to_oklaba_f32(data[row + x1]));
+                let d4 = oklab::oklaba_dist_sq_f32(c, oklab::bgra_u8_to_oklaba_f32(data[row + x2]));
+                let de = d1.max(d2).max(d3).max(d4).sqrt();
+                let r = de * inv_denom;
+                w_row[x] = (1.0_f32 / (1.0_f32 + r * r)).clamp(floor, 1.0_f32);
+                u8_row[x] = (r * 127.5_f32).clamp(0.0_f32, 255.0_f32) as u8;
+            }
+        };
+
+        if w * h >= 32_768 {
+            out_u8
+                .par_chunks_mut(w)
+                .zip(out_w.par_chunks_mut(w))
+                .enumerate()
+                .for_each(|(y, (u8_row, w_row))| compute_row(y, u8_row, w_row));
+        } else {
+            for (y, (u8_row, w_row)) in out_u8
+                .chunks_mut(w)
+                .zip(out_w.chunks_mut(w))
+                .enumerate()
+            {
+                compute_row(y, u8_row, w_row);
+            }
+        }
+        sigma_n
+    }
+
     #[inline]
     pub fn get_edge_weight(&self, k: usize) -> f64 {
+        if !self.adaptive_weights.is_empty() {
+            return self
+                .adaptive_weights
+                .get(k)
+                .copied()
+                .unwrap_or(self.edge_weight_floor as f32) as f64;
+        }
         let Some(&b) = self.edge_data.data().get(k) else {
             return self.edge_weight_floor;
         };

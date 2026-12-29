@@ -433,7 +433,13 @@ impl VectorEngine {
         reset_my_prng_vm(1);
         self.prepare_work_image();
         let t_edge = Instant::now();
-        self.edge_image.update(&self.work_img);
+        let _noise_sigma = match self.engine_mode {
+            EngineMode::LegacyV1_1 => {
+                self.edge_image.update(&self.work_img);
+                0.0_f32
+            }
+            EngineMode::VectorGraphV2 => self.edge_image.update_oklab_adaptive(&self.work_img),
+        };
         tm.edge_ms = t_edge.elapsed().as_secs_f64() * 1000.0;
 
         let t_pal = Instant::now();
