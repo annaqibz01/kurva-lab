@@ -166,6 +166,9 @@ pub struct ExporterSettings {
     pub stroke_width: f64,
     /// When `true`, add `stroke-linejoin="round"` on stroked SVG paths.
     pub stroke_round_join: bool,
+    /// Hint for adaptive stroke mode (`stroke_width <= 0.0`): when `false`,
+    /// skip automatic seam-sealing strokes on low-complexity sharp assets.
+    pub allow_adaptive_stroke: bool,
 }
 
 impl Default for ExporterSettings {
@@ -179,6 +182,7 @@ impl Default for ExporterSettings {
             use_z_order_stacking: false,
             stroke_width: 0.09375,
             stroke_round_join: false,
+            allow_adaptive_stroke: true,
         }
     }
 }
