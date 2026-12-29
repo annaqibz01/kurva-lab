@@ -11,7 +11,12 @@ kurva-lab/
 │   ├── rules/              # International engineering standards (R&D profile)
 │   └── skills/kurva-lab/   # Repo-specific agent workflow
 ├── crates/
-│   ├── kurva-lab-core/     # Shared primitives and domain types
+│   ├── kurva-lab-core/     # Shared primitives, SIMD, Oklab, and domain types
+│   ├── kurva-lab-color/    # Edge weights, histograms, palette finder, classifiers
+│   ├── kurva-lab-segment/  # Pixel and sub-pixel segmentation
+│   ├── kurva-lab-geom/     # Boundary tracer, smoothers, graph builder, bezier splat
+│   ├── kurva-lab-export/   # SVG, EPS, AI, PDF, and DXF exporters
+│   ├── kurva-lab-engine/   # End-to-end pipeline orchestration
 │   ├── kurva-lab-parity/   # Scoring, topology, and visual fidelity harness
 │   └── kurva-lab-cli/      # Experiment runner binary (`kurva-lab`)
 ├── Cargo.toml              # Workspace manifest with fast-iteration profiles
@@ -21,10 +26,12 @@ kurva-lab/
 ## Quick Commands
 
 ```bash
-cargo check --workspace      # Fastest compile check
-cargo test --workspace       # Run all unit tests
-cargo run -p kurva-lab-cli   # Run the experiment CLI
-cargo clippy --all-targets   # Lint workspace
+cargo check --workspace                                                  # Fastest compile check
+cargo test --workspace                                                   # Run all unit tests
+cargo clippy --workspace --all-targets -- -D warnings                    # Lint workspace
+cargo build --release -p kurva-lab-cli                                   # Build release CLI
+./target/release/kurva-lab score --baseline benchmarks/v1.1_baseline.tsv --engine v2
+./target/release/kurva-lab profile --engine v2
 ```
 
 ## Standards

@@ -97,6 +97,55 @@ impl CubicBezier2 {
         )
     }
 
+    #[inline]
+    pub fn eval_d1(&self, t: f64) -> Vec2<f64> {
+        let omt = 1.0 - t;
+        let a = 3.0 * omt * omt;
+        let b = 6.0 * omt * t;
+        let c = 3.0 * t * t;
+        Vec2::new(
+            a * (self.cp[1].x - self.cp[0].x)
+                + b * (self.cp[2].x - self.cp[1].x)
+                + c * (self.cp[3].x - self.cp[2].x),
+            a * (self.cp[1].y - self.cp[0].y)
+                + b * (self.cp[2].y - self.cp[1].y)
+                + c * (self.cp[3].y - self.cp[2].y),
+        )
+    }
+
+    #[inline]
+    pub fn eval_d2(&self, t: f64) -> Vec2<f64> {
+        let omt = 1.0 - t;
+        let ax = self.cp[2].x - 2.0 * self.cp[1].x + self.cp[0].x;
+        let ay = self.cp[2].y - 2.0 * self.cp[1].y + self.cp[0].y;
+        let bx = self.cp[3].x - 2.0 * self.cp[2].x + self.cp[1].x;
+        let by = self.cp[3].y - 2.0 * self.cp[2].y + self.cp[1].y;
+        Vec2::new(6.0 * (omt * ax + t * bx), 6.0 * (omt * ay + t * by))
+    }
+
+    #[inline]
+    pub fn de_casteljau_split(&self, t: f64) -> (Self, Self, Vec2<f64>) {
+        let lerp =
+            |a: Vec2<f64>, b: Vec2<f64>| Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+        let p01 = lerp(self.cp[0], self.cp[1]);
+        let p12 = lerp(self.cp[1], self.cp[2]);
+        let p23 = lerp(self.cp[2], self.cp[3]);
+        let p012 = lerp(p01, p12);
+        let p123 = lerp(p12, p23);
+        let mid = lerp(p012, p123);
+        let mut left = Self {
+            cp: [self.cp[0], p01, p012, mid],
+            ..Self::default()
+        };
+        let mut right = Self {
+            cp: [mid, p123, p23, self.cp[3]],
+            ..Self::default()
+        };
+        left.get_coefficients();
+        right.get_coefficients();
+        (left, right, mid)
+    }
+
     pub fn get_coefficients(&mut self) {
         self.coeffs[0] = self.cp[0];
         self.coeffs[1] = self.cp[1].sub(self.cp[0]).scale(3.0);

@@ -1,6 +1,8 @@
 //! Image type & palette mode decision-tree classifiers matching `classifier.cpp`.
 
 /// Exact decision tree for image type/quality classification (`0x36c95d2c0`).
+///
+/// Pre-trained decision tree: kept flat intentionally to preserve exact branch parity.
 pub fn classify_image_type_with_ext(f: &[f64; 20], ext: &str) -> &'static str {
     let is_ext_match = matches!(ext, ".bmp" | ".png" | ".jpeg" | ".tiff");
     if f[18] >= 0.0134977 {
@@ -158,6 +160,8 @@ pub fn classify_image_type_with_ext(f: &[f64; 20], ext: &str) -> &'static str {
 }
 
 /// Exact decision tree for palette mode classification (`0x36c95da40`).
+///
+/// Pre-trained decision tree: kept flat intentionally to preserve exact branch parity.
 pub fn classify_palette_mode(f: &[f64; 62]) -> &'static str {
     if f[50] < 2.69034 {
         if f[50] >= 1.73555 {
@@ -403,21 +407,15 @@ fn is_boundary8(k: usize, w: usize, h: usize, map: &[i32]) -> bool {
     false
 }
 
-/// Exact 20-feature extractor matching `ParameterClassifier::computeFeatures` (`classifier.cpp:295-481`).
-pub fn compute_image_features(
-    img: &Array2<Color4<u8>>,
-    edge: &EdgeImage,
-    pseg: &PixelSegmentation,
-) -> [f64; 20] {
-    let mut f = [0.0_f64; 20];
+struct EdgeFeatureStats {
+    sum_sig0_sq: f64,
+    sum_sig1_sq: f64,
+    edge_prof: [f32; 5],
+}
+
+fn edge_features(img: &Array2<Color4<u8>>) -> EdgeFeatureStats {
     let w = img.width();
     let h = img.height();
-    let n = w * h;
-    if n == 0 {
-        return f;
-    }
-
-    // 1. SignalImage stats (sig0, sig1)
     let mut sum_sig0_sq = 0.0_f64;
     let mut sum_sig1_sq = 0.0_f64;
     for y in 0..h {
@@ -456,11 +454,23 @@ pub fn compute_image_features(
             sum_sig1_sq += s1 * s1;
         }
     }
+    EdgeFeatureStats {
+        sum_sig0_sq,
+        sum_sig1_sq,
+        edge_prof: compute_edge_profile_feature(img),
+    }
+}
 
-    // 2. Edge profile features (5 bins)
-    let edge_prof = compute_edge_profile_feature(img);
+struct ColorFeatureStats {
+    peaks: Vec<Color4<u8>>,
+    cap_peaks: usize,
+    w0: f64,
+    w1: f64,
+    w2: f64,
+    w3: f64,
+}
 
-    // 3. 16-bin ColorHistogram weighted by EdgeImage::get_edge_weight
+fn color_features(img: &Array2<Color4<u8>>, edge: &EdgeImage) -> ColorFeatureStats {
     let mut hist = ColorHistogram::new(16);
     for (k, &px) in img.data().iter().enumerate() {
         hist.add_color(px, edge.get_edge_weight(k));
@@ -511,9 +521,37 @@ pub fn compute_image_features(
         (w0, w0)
     };
 
-    let cap_peaks = num_peaks.min(12);
+    ColorFeatureStats {
+        peaks,
+        cap_peaks: num_peaks.min(12),
+        w0,
+        w1,
+        w2,
+        w3,
+    }
+}
 
-    // 4. Boundary mask & residual errors against PixelSegmentation
+struct SegmentFeatureStats {
+    mean_tot_err: f64,
+    mean_bnd_err: f64,
+    mean_int_err: f64,
+    r_count: f64,
+    unique_count: usize,
+    kurtosis: f64,
+    m2: f64,
+    m4: f64,
+}
+
+fn segment_features(
+    img: &Array2<Color4<u8>>,
+    edge: &EdgeImage,
+    pseg: &PixelSegmentation,
+    peaks: &[Color4<u8>],
+    cap_peaks: usize,
+) -> SegmentFeatureStats {
+    let w = img.width();
+    let h = img.height();
+    let n = w * h;
     let seg_map_data = pseg.seg_map.map.data();
     let has_seg_map = seg_map_data.len() == n;
     let mut unique_colors = BTreeSet::new();
@@ -608,47 +646,70 @@ pub fn compute_image_features(
     }
     let kurtosis = if m2 > 0.0 { m4 / (m2 * m2) - 3.0 } else { -3.0 };
 
-    let mean_tot_err = tot_err / n as f64;
-    let mean_bnd_err = if bnd_cnt > 0 {
-        bnd_err / bnd_cnt as f64
-    } else {
-        0.0
-    };
-    let mean_int_err = if int_cnt > 0 {
-        int_err / int_cnt as f64
-    } else {
-        0.0
-    };
-    let r_count = if has_seg_map {
-        (seg_map_data.iter().copied().max().unwrap_or(-1) + 1) as f64
-    } else {
-        0.0
-    };
+    SegmentFeatureStats {
+        mean_tot_err: tot_err / n as f64,
+        mean_bnd_err: if bnd_cnt > 0 {
+            bnd_err / bnd_cnt as f64
+        } else {
+            0.0
+        },
+        mean_int_err: if int_cnt > 0 {
+            int_err / int_cnt as f64
+        } else {
+            0.0
+        },
+        r_count: if has_seg_map {
+            (seg_map_data.iter().copied().max().unwrap_or(-1) + 1) as f64
+        } else {
+            0.0
+        },
+        unique_count: unique_colors.len(),
+        kurtosis,
+        m2,
+        m4,
+    }
+}
 
-    f[0] = (sum_sig0_sq / n as f64).sqrt();
-    f[1] = (sum_sig1_sq / n as f64).sqrt();
-    f[2] = 0.5 * (edge_prof[0] + edge_prof[4]) as f64;
-    f[3] = 0.5 * (edge_prof[1] + edge_prof[3]) as f64;
-    f[4] = edge_prof[2] as f64;
-    f[5] = if mean_int_err + mean_bnd_err > 0.0 {
-        mean_bnd_err / (mean_int_err + mean_bnd_err)
+/// Exact 20-feature extractor matching `ParameterClassifier::computeFeatures` (`classifier.cpp:295-481`).
+pub fn compute_image_features(
+    img: &Array2<Color4<u8>>,
+    edge: &EdgeImage,
+    pseg: &PixelSegmentation,
+) -> [f64; 20] {
+    let mut f = [0.0_f64; 20];
+    let n = img.width() * img.height();
+    if n == 0 {
+        return f;
+    }
+
+    let ef = edge_features(img);
+    let cf = color_features(img, edge);
+    let sf = segment_features(img, edge, pseg, &cf.peaks, cf.cap_peaks);
+
+    f[0] = (ef.sum_sig0_sq / n as f64).sqrt();
+    f[1] = (ef.sum_sig1_sq / n as f64).sqrt();
+    f[2] = 0.5 * (ef.edge_prof[0] + ef.edge_prof[4]) as f64;
+    f[3] = 0.5 * (ef.edge_prof[1] + ef.edge_prof[3]) as f64;
+    f[4] = ef.edge_prof[2] as f64;
+    f[5] = if sf.mean_int_err + sf.mean_bnd_err > 0.0 {
+        sf.mean_bnd_err / (sf.mean_int_err + sf.mean_bnd_err)
     } else {
         0.0
     };
-    f[6] = mean_tot_err;
-    f[7] = mean_bnd_err;
-    f[8] = mean_int_err;
+    f[6] = sf.mean_tot_err;
+    f[7] = sf.mean_bnd_err;
+    f[8] = sf.mean_int_err;
     f[9] = n as f64;
-    f[10] = r_count;
-    f[11] = r_count / n as f64;
-    f[12] = r_count / (n as f64).sqrt();
-    f[13] = unique_colors.len() as f64;
-    f[14] = kurtosis;
-    f[15] = m2;
-    f[16] = m4;
-    f[17] = if w0 > 0.0 { w1 / w0 } else { 0.0 };
-    f[18] = if w0 > 0.0 { w2 / w0 } else { 0.0 };
-    f[19] = if w0 > 0.0 { w3 / w0 } else { 0.0 };
+    f[10] = sf.r_count;
+    f[11] = sf.r_count / n as f64;
+    f[12] = sf.r_count / (n as f64).sqrt();
+    f[13] = sf.unique_count as f64;
+    f[14] = sf.kurtosis;
+    f[15] = sf.m2;
+    f[16] = sf.m4;
+    f[17] = if cf.w0 > 0.0 { cf.w1 / cf.w0 } else { 0.0 };
+    f[18] = if cf.w0 > 0.0 { cf.w2 / cf.w0 } else { 0.0 };
+    f[19] = if cf.w0 > 0.0 { cf.w3 / cf.w0 } else { 0.0 };
     f
 }
 

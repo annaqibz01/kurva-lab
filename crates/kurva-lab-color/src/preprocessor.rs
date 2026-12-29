@@ -246,7 +246,11 @@ mod tests {
             }
         }
         let out = apply_bilateral_oklab_5x5(&img, 1.2, 0.035);
-        assert!(out.get(7, 8).d[0] <= 2, "left edge bled: {:?}", out.get(7, 8));
+        assert!(
+            out.get(7, 8).d[0] <= 2,
+            "left edge bled: {:?}",
+            out.get(7, 8)
+        );
         assert!(
             out.get(8, 8).d[0] >= 253,
             "right edge bled: {:?}",

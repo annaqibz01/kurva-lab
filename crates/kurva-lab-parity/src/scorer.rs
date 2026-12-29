@@ -128,10 +128,16 @@ pub fn compute_visual_metrics(
             let d = src_bgra[o + c] as f64 - ren_bgra[o + c] as f64;
             sq_err += d * d;
         }
-        let (l1, a1, b1) =
-            kurva_lab_core::oklab::bgra_u8_to_oklab_f64(src_bgra[o], src_bgra[o + 1], src_bgra[o + 2]);
-        let (l2, a2, b2) =
-            kurva_lab_core::oklab::bgra_u8_to_oklab_f64(ren_bgra[o], ren_bgra[o + 1], ren_bgra[o + 2]);
+        let (l1, a1, b1) = kurva_lab_core::oklab::bgra_u8_to_oklab_f64(
+            src_bgra[o],
+            src_bgra[o + 1],
+            src_bgra[o + 2],
+        );
+        let (l2, a2, b2) = kurva_lab_core::oklab::bgra_u8_to_oklab_f64(
+            ren_bgra[o],
+            ren_bgra[o + 1],
+            ren_bgra[o + 2],
+        );
         let dl = l1 - l2;
         let da = a1 - a2;
         let db = b1 - b2;

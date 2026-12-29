@@ -86,7 +86,11 @@ fn seed_centers_kmeans_pp(
             if d2 < *slot {
                 *slot = d2;
             }
-            let w = if is_aa { weights[idx].max(0.0) } else { 1.0_f32 };
+            let w = if is_aa {
+                weights[idx].max(0.0)
+            } else {
+                1.0_f32
+            };
             let score = *slot * w;
             if score > best_score {
                 best_score = score;
@@ -114,6 +118,16 @@ fn preconvert_pixels_and_weights(
         Vec::new()
     };
     (px, weights)
+}
+
+struct KmeansConfig<'a> {
+    k: usize,
+    img: &'a Array2<Color4<u8>>,
+    px: &'a [[f32; 4]],
+    weights: &'a [f32],
+    is_aa: bool,
+    compute_cost: bool,
+    seed: u64,
 }
 
 impl PaletteFinder {
@@ -150,28 +164,25 @@ impl PaletteFinder {
         is_aa: bool,
     ) -> (Palette, f64) {
         let (px, weights) = preconvert_pixels_and_weights(img, edge, is_aa);
-        self.run_kmeans_preconverted(
+        self.run_kmeans_preconverted(&KmeansConfig {
             k,
             img,
-            &px,
-            &weights,
+            px: &px,
+            weights: &weights,
             is_aa,
-            true,
-            0x9E37_79B9_7F4A_7C15 ^ (k as u64),
-        )
+            compute_cost: true,
+            seed: 0x9E37_79B9_7F4A_7C15 ^ (k as u64),
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn run_kmeans_preconverted(
-        &self,
-        k: usize,
-        img: &Array2<Color4<u8>>,
-        px: &[[f32; 4]],
-        weights: &[f32],
-        is_aa: bool,
-        compute_cost: bool,
-        seed: u64,
-    ) -> (Palette, f64) {
+    fn run_kmeans_preconverted(&self, cfg: &KmeansConfig<'_>) -> (Palette, f64) {
+        let k = cfg.k;
+        let img = cfg.img;
+        let px = cfg.px;
+        let weights = cfg.weights;
+        let is_aa = cfg.is_aa;
+        let compute_cost = cfg.compute_cost;
+        let seed = cfg.seed;
         let mut pal = Palette::default();
         if img.is_empty() || k == 0 {
             return (pal, 0.0);
@@ -300,8 +311,15 @@ impl PaletteFinder {
             .into_par_iter()
             .map(|k| {
                 let seed = 0x9E37_79B9_7F4A_7C15 ^ (k as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                let (pal, sse) =
-                    self.run_kmeans_preconverted(k, img, &px, &weights, is_aa, true, seed);
+                let (pal, sse) = self.run_kmeans_preconverted(&KmeansConfig {
+                    k,
+                    img,
+                    px: &px,
+                    weights: &weights,
+                    is_aa,
+                    compute_cost: true,
+                    seed,
+                });
                 (k, pal, sse)
             })
             .collect();
@@ -429,8 +447,15 @@ impl PaletteFinder {
             // Post-v1.1 fast path: compute only the requested fixed palette directly.
             let (px, weights) = preconvert_pixels_and_weights(img, edge, is_aa);
             let seed = 0x9E37_79B9_7F4A_7C15 ^ (fixed_num_colors as u64);
-            let (custom, _) =
-                self.run_kmeans_preconverted(fixed_num_colors, img, &px, &weights, is_aa, false, seed);
+            let (custom, _) = self.run_kmeans_preconverted(&KmeansConfig {
+                k: fixed_num_colors,
+                img,
+                px: &px,
+                weights: &weights,
+                is_aa,
+                compute_cost: false,
+                seed,
+            });
             self.best_num_colors = fixed_num_colors;
             custom
         } else {
@@ -608,7 +633,8 @@ mod tests {
                 px.push(bg2);
             }
         }
-        let centers = seed_centers_kmeans_pp(2, &px, &[], false, &[Color4::new(240, 240, 240, 255)]);
+        let centers =
+            seed_centers_kmeans_pp(2, &px, &[], false, &[Color4::new(240, 240, 240, 255)]);
         assert_eq!(centers.len(), 2);
         assert!(
             oklab::oklaba_dist_sq_f32(centers[1], accent) < 1e-6,

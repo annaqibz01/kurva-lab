@@ -9,6 +9,17 @@ use kurva_lab_core::{Array2, Color4, PixelMap, Vec2, VectorImage};
 
 const INV_255_GM: f32 = 0.003_921_569_f32;
 
+#[derive(Clone, Copy)]
+struct CrumbSpec {
+    px: i32,
+    py: i32,
+    r: i32,
+    elem_idx: i32,
+    flags: u32,
+    x: f64,
+    y: f64,
+}
+
 #[derive(Clone, Copy, Default)]
 struct BreadCrumb {
     next: usize,
@@ -190,17 +201,16 @@ impl ExactGmEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn drop_bread_crumb(
-        &mut self,
-        px: i32,
-        py: i32,
-        r: i32,
-        elem_idx: i32,
-        flags: u32,
-        x: f64,
-        y: f64,
-    ) {
+    fn drop_bread_crumb(&mut self, spec: CrumbSpec) {
+        let CrumbSpec {
+            px,
+            py,
+            r,
+            elem_idx,
+            flags,
+            x,
+            y,
+        } = spec;
         if px < 0 || px >= self.w as i32 || py < 0 || py >= self.h as i32 {
             return;
         }
@@ -234,8 +244,7 @@ impl ExactGmEngine {
             edge_t: et,
             angle: self.cur_angle as f32,
         };
-        let ux = px as usize;
-        let uy = py as usize;
+        let (ux, uy) = (px as usize, py as usize);
         let cell = uy * self.w + ux;
         if self.grid[cell].head == 0 {
             self.grid[cell].head = cid;
@@ -249,12 +258,9 @@ impl ExactGmEngine {
 
     fn drop_bread_crumbs(&mut self, r: i32, i0: i32, pa: Vec2<f64>, pb: Vec2<f64>) {
         let (x0, y0, x1, y1) = (pa.x, pa.y, pb.x, pb.y);
-        let dx = x1 - x0;
-        let dy = y1 - y0;
-        let fx0 = x0.floor();
-        let fy0 = y0.floor();
-        let mut ix0 = fx0 as i32;
-        let mut iy0 = fy0 as i32;
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let (fx0, fy0) = (x0.floor(), y0.floor());
+        let (mut ix0, mut iy0) = (fx0 as i32, fy0 as i32);
         let fl0 = if x0 == fx0 || y0 == fy0 {
             if x0 == fx0 && y0 == fy0 {
                 if dx < 0.0 {
@@ -278,10 +284,17 @@ impl ExactGmEngine {
         } else {
             4
         };
-        self.drop_bread_crumb(ix0, iy0, r, i0, fl0, x0, y0);
+        self.drop_bread_crumb(CrumbSpec {
+            px: ix0,
+            py: iy0,
+            r,
+            elem_idx: i0,
+            flags: fl0,
+            x: x0,
+            y: y0,
+        });
 
-        let mut cx = x0;
-        let mut cy = y0;
+        let (mut cx, mut cy) = (x0, y0);
         loop {
             let (mut next_x, mut t_x) = (0.0, 2.0);
             if dx < 0.0 {
@@ -307,42 +320,56 @@ impl ExactGmEngine {
             } else {
                 (t_y * dx + x0, next_y, 0x80u32, 0i32, -1i32)
             };
-            let ix = ix_d as i32;
-            let iy = iy_d as i32;
+            let (ix, iy) = (ix_d as i32, iy_d as i32);
             if ix as f64 == ix_d && iy as f64 == iy_d {
-                self.drop_bread_crumb(ix, iy, r, i0, 0x183, ix_d, iy_d);
-                self.drop_bread_crumb(ix - 1, iy, r, i0, 0x183, ix_d, iy_d);
-                self.drop_bread_crumb(ix, iy - 1, r, i0, 0x183, ix_d, iy_d);
-                self.drop_bread_crumb(ix - 1, iy - 1, r, i0, 0x183, ix_d, iy_d);
+                for (px, py) in [(ix, iy), (ix - 1, iy), (ix, iy - 1), (ix - 1, iy - 1)] {
+                    self.drop_bread_crumb(CrumbSpec {
+                        px,
+                        py,
+                        r,
+                        elem_idx: i0,
+                        flags: 0x183,
+                        x: ix_d,
+                        y: iy_d,
+                    });
+                }
             } else {
-                self.drop_bread_crumb(ix, iy, r, i0, edge_fl | 1, ix_d, iy_d);
-                self.drop_bread_crumb(ix + ox, iy + oy, r, i0, edge_fl | 1, ix_d, iy_d);
+                for (px, py) in [(ix, iy), (ix + ox, iy + oy)] {
+                    self.drop_bread_crumb(CrumbSpec {
+                        px,
+                        py,
+                        r,
+                        elem_idx: i0,
+                        flags: edge_fl | 1,
+                        x: ix_d,
+                        y: iy_d,
+                    });
+                }
             }
             cx = ix_d;
             cy = iy_d;
         }
-        let fx1 = x1.floor();
-        let fy1 = y1.floor();
+        let (fx1, fy1) = (x1.floor(), y1.floor());
         if x1 != fx1 && y1 != fy1 {
             return;
         }
-        let ix1 = x1 as i32;
-        let iy1 = y1 as i32;
-        if x1 == fx1 && y1 == fy1 {
-            self.drop_bread_crumb(
-                ix1 - i32::from(dx > 0.0),
-                iy1 - i32::from(dy > 0.0),
-                r,
-                i0,
-                0x197,
-                x1,
-                y1,
-            );
+        let (ix1, iy1) = (x1 as i32, y1 as i32);
+        let (px, py, flags) = if x1 == fx1 && y1 == fy1 {
+            (ix1 - i32::from(dx > 0.0), iy1 - i32::from(dy > 0.0), 0x197)
         } else if x1 == fx1 {
-            self.drop_bread_crumb(ix1 - i32::from(dx > 0.0), iy1, r, i0, 0x115, x1, y1);
+            (ix1 - i32::from(dx > 0.0), iy1, 0x115)
         } else {
-            self.drop_bread_crumb(ix1, iy1 - i32::from(dy > 0.0), r, i0, 0x95, x1, y1);
-        }
+            (ix1, iy1 - i32::from(dy > 0.0), 0x95)
+        };
+        self.drop_bread_crumb(CrumbSpec {
+            px,
+            py,
+            r,
+            elem_idx: i0,
+            flags,
+            x: x1,
+            y: y1,
+        });
     }
 
     fn insert_corner_node(
