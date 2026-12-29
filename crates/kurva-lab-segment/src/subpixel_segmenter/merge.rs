@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use kurva_lab_core::{Array2, Color4, Palette};
 
-use super::INV_255_SP;
+use super::INV_255_F32;
 use super::state::ExactSubPixelState;
 
 impl ExactSubPixelState {
@@ -54,10 +54,10 @@ impl ExactSubPixelState {
                     if self.is_interior(target as i32, k, self.use_24) {
                         let uc = img.data()[k];
                         let pf = [
-                            uc.d[0] as f32 * INV_255_SP,
-                            uc.d[1] as f32 * INV_255_SP,
-                            uc.d[2] as f32 * INV_255_SP,
-                            uc.d[3] as f32 * INV_255_SP,
+                            uc.d[0] as f32 * INV_255_F32,
+                            uc.d[1] as f32 * INV_255_F32,
+                            uc.d[2] as f32 * INV_255_F32,
+                            uc.d[3] as f32 * INV_255_F32,
                         ];
                         self.segs[target].add_interior_f(pf);
                     } else {

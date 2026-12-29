@@ -32,15 +32,17 @@ pub fn export_eps(
         pt_size.0, pt_size.1
     );
     if !verbose {
-        out.push_str(
-            "/mt { moveto } def\n\
-/ct { curveto } def\n\
-/lt { lineto } def\n\
-/np { newpath } def\n\
-/cp { closepath } def\n\
-/sc { setrgbcolor } def\n\
-/er { gsave fill grestore 0.09375 setlinewidth stroke } def\n\
-/lw { setlinewidth } def\n",
+        let _ = write!(
+            out,
+            "/mt {{ moveto }} def\n\
+/ct {{ curveto }} def\n\
+/lt {{ lineto }} def\n\
+/np {{ newpath }} def\n\
+/cp {{ closepath }} def\n\
+/sc {{ setrgbcolor }} def\n\
+/er {{ gsave fill grestore {} setlinewidth stroke }} def\n\
+/lw {{ setlinewidth }} def\n",
+            kurva_lab_core::LEGACY_SEAM_STROKE_PX
         );
     }
 
@@ -85,11 +87,15 @@ fn write_paint_block(out: &mut String, settings: &ExporterSettings, c: Color4<u8
         if verbose { " setrgbcolor" } else { " sc" }
     );
     if settings.shape_stroking_mode == 0 {
-        out.push_str(if verbose {
-            "gsave fill grestore 0.09375 setlinewidth stroke\n"
+        if verbose {
+            let _ = writeln!(
+                out,
+                "gsave fill grestore {} setlinewidth stroke",
+                kurva_lab_core::LEGACY_SEAM_STROKE_PX
+            );
         } else {
-            "er\n"
-        });
+            out.push_str("er\n");
+        }
     } else {
         out.push_str("fill\n");
     }

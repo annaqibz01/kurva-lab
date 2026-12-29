@@ -2,7 +2,7 @@
 
 use kurva_lab_core::{Array2, Color4, Palette};
 
-use super::INV_255_SP;
+use super::INV_255_F32;
 use super::costs::PixelQuery;
 use super::state::ExactSubPixelState;
 
@@ -126,7 +126,7 @@ impl ExactSubPixelState {
         let p1 = *img.get(t.x1 as usize, t.y1 as usize);
         let p2 = *img.get(t.x2 as usize, t.y2 as usize);
         let f = |c: usize| {
-            ((p0.d[c] as f32 - (p1.d[c] as f32 + p1.d[c] as f32)) + p2.d[c] as f32) * INV_255_SP
+            ((p0.d[c] as f32 - (p1.d[c] as f32 + p1.d[c] as f32)) + p2.d[c] as f32) * INV_255_F32
         };
         let (f0, f1, f2, f3) = (f(0), f(1), f(2), f(3));
         f2 * f2 + f0 * f0 + 0.0_f32 + f1 * f1 + f3 * f3

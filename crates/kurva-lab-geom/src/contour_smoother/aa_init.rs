@@ -1,6 +1,8 @@
 //! AA sub-pixel node initialization and corner puncturing for legacy `contour_smoother`.
 
-use kurva_lab_core::{Array2, Color4, Palette, PixelMap, Vec2, VectorImage, my_prng_vm};
+use kurva_lab_core::{
+    Array2, Color4, INV_255_F32, Palette, PixelMap, Vec2, VectorImage, my_prng_vm,
+};
 use kurva_lab_segment::WeightsFinder;
 
 use super::is_probably_punctured_node;
@@ -52,7 +54,6 @@ fn compute_node_subpixel_shift(
 ) -> (f64, f64) {
     const NB8_X: [i32; 8] = [-1, 0, 1, -1, 1, -1, 0, 1];
     const NB8_Y: [i32; 8] = [-1, -1, -1, 0, 0, 1, 1, 1];
-    const INV_255_CS: f32 = 0.003_921_569_f32;
     const C: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
     let (w, h) = (vi.width as i32, vi.height as i32);
@@ -97,10 +98,10 @@ fn compute_node_subpixel_shift(
             }
             let uc = *src.get(px as usize, py as usize);
             let target = Color4::new(
-                uc.d[0] as f32 * INV_255_CS,
-                uc.d[1] as f32 * INV_255_CS,
-                uc.d[2] as f32 * INV_255_CS,
-                uc.d[3] as f32 * INV_255_CS,
+                uc.d[0] as f32 * INV_255_F32,
+                uc.d[1] as f32 * INV_255_F32,
+                uc.d[2] as f32 * INV_255_F32,
+                uc.d[3] as f32 * INV_255_F32,
             );
             wf.solve(target, 0.01);
             for &want in &p4 {
@@ -117,7 +118,12 @@ fn compute_node_subpixel_shift(
     }
     let d0 = ((-C) * (wt[1][0] - wt[0][1]) + (-C) * (wt[0][0] - wt[1][1])) * 0.5;
     let d1 = ((wt[0][0] - wt[1][1]) * (-C) + (wt[1][0] - wt[0][1]) * C) * 0.5;
-    (d0.clamp(-0.333, 0.333), d1.clamp(-0.333, 0.333))
+    // Clamp sub-pixel displacement to 1/3 px so nodes do not cross neighboring pixel centers (0.5 px).
+    const AA_INIT_MAX_SHIFT_PX: f64 = 1.0 / 3.0;
+    (
+        d0.clamp(-AA_INIT_MAX_SHIFT_PX, AA_INIT_MAX_SHIFT_PX),
+        d1.clamp(-AA_INIT_MAX_SHIFT_PX, AA_INIT_MAX_SHIFT_PX),
+    )
 }
 
 fn extract_features_21(wp: &[Vec2<f64>; 7]) -> ([f64; 21], bool) {

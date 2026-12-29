@@ -16,11 +16,9 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use kurva_lab_core::{Array2, Color4, Palette, PixelSegmentation};
+use kurva_lab_core::{Array2, Color4, INV_255_F32, Palette, PixelSegmentation};
 
 use state::{ExactSubPixelState, SubSeg};
-
-pub(super) const INV_255_SP: f32 = 0.003_921_569_f32;
 
 pub(super) const NEIGHBORS24_I: [i32; 24] = [
     1, 0, -1, 0, -1, 1, -1, 1, -2, -2, -2, -2, -2, 2, 2, 2, 2, 2, -1, 0, 1, -1, 0, 1,

@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use crate::weights_finder::WeightsFinder;
 
 use super::state::ExactSubPixelState;
-use super::{INV_255_SP, NEIGHBORS24_I, NEIGHBORS24_J};
+use super::{INV_255_F32, NEIGHBORS24_I, NEIGHBORS24_J};
 
 /// Coordinates and optional segment substitution for a pixel cost query.
 #[derive(Clone, Copy)]
@@ -95,10 +95,10 @@ impl ExactSubPixelState {
 
         let uc = *img.get(q.x as usize, q.y as usize);
         let px = [
-            uc.d[0] as f32 * INV_255_SP,
-            uc.d[1] as f32 * INV_255_SP,
-            uc.d[2] as f32 * INV_255_SP,
-            uc.d[3] as f32 * INV_255_SP,
+            uc.d[0] as f32 * INV_255_F32,
+            uc.d[1] as f32 * INV_255_F32,
+            uc.d[2] as f32 * INV_255_F32,
+            uc.d[3] as f32 * INV_255_F32,
         ];
         let tgt = Color4 { d: px };
         let mut out_f = [0.0_f32; 4];

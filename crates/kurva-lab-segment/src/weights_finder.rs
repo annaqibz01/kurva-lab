@@ -155,8 +155,9 @@ impl WeightsFinder {
                 break;
             }
 
+            const KKT_VIOLATION_TOL: f64 = -1e-4;
             let mut worst_idx: Option<usize> = None;
-            let mut worst_val = -0.0001_f64;
+            let mut worst_val = KKT_VIOLATION_TOL;
             for i in 0..m {
                 if !active[i] && w[i] < worst_val {
                     worst_val = w[i];

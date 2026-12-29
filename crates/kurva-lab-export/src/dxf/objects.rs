@@ -94,8 +94,21 @@ impl DxfWriter {
             self.hex_val(350, h);
         }
 
+        // AutoCAD DXF `Layout1` unset plot-window extent sentinel per DXF spec.
+        const DXF_LAYOUT_UNSET_EXTENT: f64 = 1e20;
         for &(h, name, f70, f74, f75, tab, w, ht, ext, owner) in &[
-            (0x1E, "Layout1", 688, 5, 16, 1, 420.0, 297.0, 1e20, 0x1B),
+            (
+                0x1E,
+                "Layout1",
+                688,
+                5,
+                16,
+                1,
+                420.0,
+                297.0,
+                DXF_LAYOUT_UNSET_EXTENT,
+                0x1B,
+            ),
             (0x22, "Model", 1712, 0, 0, 0, 12.0, 9.0, 0.0, 0x1F),
             (0x26, "Layout2", 688, 5, 16, 2, 12.0, 9.0, 0.0, 0x23),
         ] {

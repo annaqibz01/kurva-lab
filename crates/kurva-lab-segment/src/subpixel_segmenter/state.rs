@@ -2,7 +2,7 @@
 
 use kurva_lab_core::{Array2, Color4, NEIGHBORS8_I, NEIGHBORS8_J, Palette};
 
-use super::{INV_255_SP, NEIGHBORS24_I, NEIGHBORS24_J};
+use super::{INV_255_F32, NEIGHBORS24_I, NEIGHBORS24_J};
 
 #[derive(Clone, Default)]
 pub(super) struct SubSeg {
@@ -82,7 +82,7 @@ impl SubSeg {
                     break;
                 }
             }
-            self.mean_color_f[c] = med as f32 * INV_255_SP;
+            self.mean_color_f[c] = med as f32 * INV_255_F32;
         }
     }
 }
@@ -252,10 +252,10 @@ impl ExactSubPixelState {
             *slot = sid;
             let uc = img_data[k];
             let pf = [
-                uc.d[0] as f32 * INV_255_SP,
-                uc.d[1] as f32 * INV_255_SP,
-                uc.d[2] as f32 * INV_255_SP,
-                uc.d[3] as f32 * INV_255_SP,
+                uc.d[0] as f32 * INV_255_F32,
+                uc.d[1] as f32 * INV_255_F32,
+                uc.d[2] as f32 * INV_255_F32,
+                uc.d[3] as f32 * INV_255_F32,
             ];
             self.segs[sid as usize].add_pixel_f(pf);
         }
@@ -327,10 +327,10 @@ impl ExactSubPixelState {
                 };
                 let uc = img_data[k];
                 let pf = [
-                    uc.d[0] as f32 * INV_255_SP,
-                    uc.d[1] as f32 * INV_255_SP,
-                    uc.d[2] as f32 * INV_255_SP,
-                    uc.d[3] as f32 * INV_255_SP,
+                    uc.d[0] as f32 * INV_255_F32,
+                    uc.d[1] as f32 * INV_255_F32,
+                    uc.d[2] as f32 * INV_255_F32,
+                    uc.d[3] as f32 * INV_255_F32,
                 ];
                 s.add_pixel_f(pf);
                 if !is_bnd {

@@ -57,7 +57,9 @@ fn find_ang_prior_pot(vi: &VectorImage, r: usize, k_tri: (usize, usize, usize), 
     }
     let (inv_l0, inv_l1) = (1.0 / l0, 1.0 / l1);
     let c = (vy * inv_l1) * (uy * inv_l0) + (vx * inv_l1) * (ux * inv_l0);
-    let d = ((2.0 - (c + c)) + 0.001).max(0.0).sqrt();
+    // Huber/Charbonnier softening term bounding the derivative at `θ = 0`.
+    const CURVATURE_SOFTEN_EPS: f64 = 1e-3;
+    let d = ((2.0 - (c + c)) + CURVATURE_SOFTEN_EPS).max(0.0).sqrt();
     let rho = l1 * inv_s1 - l0 * inv_s0;
     d + rho * rho * len_w
 }
@@ -87,7 +89,8 @@ fn find_ang_prior_grad(
     let (uhx, uhy) = (ux * inv_l0, uy * inv_l0);
     let (vhx, vhy) = (vx * inv_l1, vy * inv_l1);
     let c = uhy * vhy + uhx * vhx;
-    let inv_d = 1.0 / ((2.0 - (c + c)) + 0.001).max(1e-12).sqrt();
+    const CURVATURE_SOFTEN_EPS: f64 = 1e-3;
+    let inv_d = 1.0 / ((2.0 - (c + c)) + CURVATURE_SOFTEN_EPS).max(1e-12).sqrt();
     let neg_c = -c;
     let inv_l0_d = inv_l0 * inv_d;
     let n_inv_l1_d = -inv_l1 * inv_d;

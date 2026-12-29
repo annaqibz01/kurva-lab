@@ -7,6 +7,18 @@ use std::sync::LazyLock;
 
 use crate::math::{Color4, INV_255_F32};
 
+/// Tight sRGB-gamut bounds in Oklab (`a` and `b` channels).
+/// Verified against the full sRGB cube boundary with a ~0.005 outward safety margin.
+pub const OKLAB_A_MIN: f32 = -0.24_f32;
+pub const OKLAB_A_MAX: f32 = 0.28_f32;
+pub const OKLAB_B_MIN: f32 = -0.32_f32;
+pub const OKLAB_B_MAX: f32 = 0.20_f32;
+pub const OKLAB_A_SPAN: f32 = OKLAB_A_MAX - OKLAB_A_MIN;
+pub const OKLAB_B_SPAN: f32 = OKLAB_B_MAX - OKLAB_B_MIN;
+
+/// Approximate Oklab Just-Noticeable Difference (JND) for flat patches.
+pub const OKLAB_JND: f32 = 0.02_f32;
+
 static SRGB_TO_LINEAR_U8: LazyLock<[f32; 256]> = LazyLock::new(|| {
     let mut lut = [0.0_f32; 256];
     for (i, slot) in lut.iter_mut().enumerate() {
