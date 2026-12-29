@@ -21,6 +21,7 @@ mod color_solve;
 mod edge_pass;
 mod math;
 mod merge_pass;
+mod schneider;
 mod seam_junc;
 mod solver;
 
@@ -86,6 +87,13 @@ pub struct BezierSplatParams {
     // Phase 8: strict G1 tangent lock across smooth non-corner cubic junctions
     pub enable_strict_g1: bool,
     pub strict_g1_cos_min: f64,
+
+    // Phase 9: top-down corner-to-corner Schneider recursive cubic fitting (is_aa)
+    pub enable_topdown_schneider: bool,
+    pub schneider_tol_ratio: f64,
+    pub schneider_min_tol_px: f64,
+    pub schneider_max_tol_px: f64,
+    pub schneider_corner_cos_min: f64,
 }
 
 impl Default for BezierSplatParams {
@@ -135,6 +143,12 @@ impl Default for BezierSplatParams {
 
             enable_strict_g1: true,
             strict_g1_cos_min: 0.9063, // cos(25°)
+
+            enable_topdown_schneider: true,
+            schneider_tol_ratio: 0.0004,
+            schneider_min_tol_px: 0.35,
+            schneider_max_tol_px: 1.00,
+            schneider_corner_cos_min: 0.8660, // cos(30°)
         }
     }
 }
@@ -249,10 +263,16 @@ pub fn refine_graph_bezier_splat_v2(
         }
     }
 
-    // Phase 4: Watertight G1 cubic-pair merging + strict G1 tangent lock on AA curves.
-    merge_pass::merge_smooth_cubics_graph(graph, params);
-    if is_aa {
+    // Phase 4: Top-down corner-to-corner Schneider refit + strict G1 on AA curves;
+    // keep conservative pairwise merging for sharp binary & continuous-tone photo edges.
+    if is_aa && params.enable_topdown_schneider {
+        schneider::refit_corner_to_corner_graph(graph, params);
         merge_pass::enforce_strict_g1_graph(graph, params);
+    } else {
+        merge_pass::merge_smooth_cubics_graph(graph, params);
+        if is_aa {
+            merge_pass::enforce_strict_g1_graph(graph, params);
+        }
     }
 }
 

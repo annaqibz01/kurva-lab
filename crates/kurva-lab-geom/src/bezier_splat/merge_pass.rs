@@ -14,7 +14,7 @@ const MAX_MERGE_PASSES: usize = 4;
 const SAMPLES_PER_CURVE: usize = 9;
 
 #[inline]
-fn unit_vec(v: Vec2<f64>) -> Option<Vec2<f64>> {
+pub(super) fn unit_vec(v: Vec2<f64>) -> Option<Vec2<f64>> {
     let len = v.norm();
     if len > 1e-9 && len.is_finite() {
         Some(v.scale(1.0 / len))
@@ -25,13 +25,14 @@ fn unit_vec(v: Vec2<f64>) -> Option<Vec2<f64>> {
 
 /// Exact endpoint- & tangent-locked least-squares cubic fit (`cp1 = p0 + α₁·t1`, `cp2 = p3 - α₂·t2`).
 ///
-/// Preserves G1 continuity at both outer endpoints so merging never introduces new kinks
+/// Preserves G1 continuity at both outer endpoints so merging/refitting never introduces new kinks
 /// with neighboring segments, and solves a well-conditioned 2×2 system in `(α₁, α₂)`.
-fn fit_cubic_tangent_locked(
+/// Returns `(curve, refined_params)` so callers can evaluate max error directly at `u`.
+pub(super) fn fit_cubic_tangent_locked(
     pts: &[Vec2<f64>],
     t_start: Vec2<f64>,
     t_end: Vec2<f64>,
-) -> Option<CubicBezier2> {
+) -> Option<(CubicBezier2, Vec<f64>)> {
     let n = pts.len();
     if n < 4 {
         return None;
@@ -40,7 +41,7 @@ fn fit_cubic_tangent_locked(
     let p3 = pts[n - 1];
 
     // Cumulative chord-length parameterization in [0, 1].
-    let mut u = [0.0_f64; 2 * SAMPLES_PER_CURVE - 1];
+    let mut u = vec![0.0_f64; n];
     let mut total = 0.0_f64;
     for i in 1..n {
         total += pts[i].sub(pts[i - 1]).norm();
@@ -49,11 +50,11 @@ fn fit_cubic_tangent_locked(
     if total <= 1e-6 || !total.is_finite() {
         return None;
     }
-    for val in u.iter_mut().take(n) {
+    for val in &mut u {
         *val /= total;
     }
 
-    let mut curve = solve_handle_lengths(&u[..n], pts, p0, p3, t_start, t_end)?;
+    let mut curve = solve_handle_lengths(&u, pts, p0, p3, t_start, t_end)?;
 
     // Schneider Newton re-parameterization (4 sweeps) drives error down to ~0.001 px.
     for _ in 0..4 {
@@ -72,13 +73,13 @@ fn fit_cubic_tangent_locked(
                 }
             }
         }
-        if let Some(refined) = solve_handle_lengths(&u[..n], pts, p0, p3, t_start, t_end) {
+        if let Some(refined) = solve_handle_lengths(&u, pts, p0, p3, t_start, t_end) {
             curve = refined;
         } else {
             break;
         }
     }
-    Some(curve)
+    Some((curve, u))
 }
 
 fn solve_handle_lengths(
@@ -210,7 +211,7 @@ fn try_merge_pair(
     // 3. Fit single endpoint- & tangent-locked cubic (preserves G1 at both outer endpoints).
     let t_start1 = unit_vec(c1.cp[1].sub(c1.cp[0]))?;
     let t_end2 = unit_vec(c2.cp[3].sub(c2.cp[2]))?;
-    let merged = fit_cubic_tangent_locked(&pts, t_start1, t_end2)?;
+    let (merged, _) = fit_cubic_tangent_locked(&pts, t_start1, t_end2)?;
 
     // 4. Geometric accuracy gate (closest-point polyline projection).
     let err = max_fit_error(&pts, &merged);
