@@ -298,8 +298,8 @@ fn de_casteljau_split_preserves_watertightness() {
     let left = Color4::new(255, 255, 255, 255);
     let right = Color4::new(0, 0, 220, 255);
     let mut img = Array2::new(32, 32);
-    let cl = oklab::bgra_u8_to_linear_rgba_f32(left);
-    let cr = oklab::bgra_u8_to_linear_rgba_f32(right);
+    let cl = oklab::bgra_u8_to_oklaba_f32(left);
+    let cr = oklab::bgra_u8_to_oklaba_f32(right);
     for y in 0..32 {
         for x in 0..32 {
             let fx = x as f64 + 0.5;
@@ -307,13 +307,13 @@ fn de_casteljau_split_preserves_watertightness() {
             let edge_y = 16.0 + 3.0 * (((fx - 2.0) / 28.0) * std::f64::consts::TAU).sin();
             let z = (fy - edge_y) / 0.5;
             let alpha = (0.5 * (1.0 + z / (1.0 + z * z).sqrt())) as f32;
-            let lin = [
+            let lab = [
                 cl[0] + alpha * (cr[0] - cl[0]),
                 cl[1] + alpha * (cr[1] - cl[1]),
                 cl[2] + alpha * (cr[2] - cl[2]),
                 1.0,
             ];
-            *img.get_mut(x, y) = oklab::linear_rgba_f32_to_bgra_u8(lin);
+            *img.get_mut(x, y) = oklab::oklaba_f32_to_bgra_f32(lab).to_u8();
         }
     }
     let mut graph = VectorGraph {
@@ -537,6 +537,77 @@ fn joint_color_solve_cleans_edge_halo_and_keeps_alpha() {
     assert!(max_de > 0.01);
     assert!(colors[0].d[2] > 210 && colors[1].d[2] > 220);
     assert_eq!(colors[0].d[3], 255);
+}
+
+#[test]
+fn joint_color_solve_preserves_signed_oklab_chroma_for_green() {
+    let (w, h) = (16usize, 16usize);
+    let true_green = Color4::new(0, 220, 0, 255); // negative Oklab a
+    let true_blue = Color4::new(220, 0, 0, 255); // negative Oklab b
+    let mut img = Array2::new(w, h);
+    let mut seg_map = PixelMap::default();
+    seg_map.set_size(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let is_r = x >= 8;
+            *img.get_mut(x, y) = if is_r { true_blue } else { true_green };
+            *seg_map.map.get_mut(x, y) = if is_r { 1 } else { 0 };
+        }
+    }
+    let mut colors = [Color4::new(20, 200, 20, 255), Color4::new(200, 20, 20, 255)];
+    let orig_ok: Vec<[f32; 4]> = colors
+        .iter()
+        .map(|&c| oklab::bgra_u8_to_oklaba_f32(c))
+        .collect();
+    let max_de = solve_global_region_colors(&img, &seg_map, &mut colors, &orig_ok, &[]);
+    assert!(max_de > 0.005);
+    let g_ok = oklab::bgra_u8_to_oklaba_f32(colors[0]);
+    let b_ok = oklab::bgra_u8_to_oklaba_f32(colors[1]);
+    assert!(
+        g_ok[1] < -0.15,
+        "expected strongly negative Oklab a for green, got {}",
+        g_ok[1]
+    );
+    assert!(
+        b_ok[2] < -0.20,
+        "expected strongly negative Oklab b for blue, got {}",
+        b_ok[2]
+    );
+    assert!(colors[0].d[1] > 210 && colors[0].d[0] < 10 && colors[0].d[2] < 10);
+    assert!(colors[1].d[0] > 210 && colors[1].d[1] < 10 && colors[1].d[2] < 10);
+}
+
+#[test]
+fn joint_color_solve_clamps_drift_and_skips_transparent() {
+    let (w, h) = (16usize, 16usize);
+    let white = Color4::new(255, 255, 255, 255);
+    let red = Color4::new(0, 0, 255, 255);
+    let mut img = Array2::new(w, h);
+    let mut seg_map = PixelMap::default();
+    seg_map.set_size(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let is_r = x >= 8;
+            *img.get_mut(x, y) = if is_r { red } else { white };
+            *seg_map.map.get_mut(x, y) = if is_r { 1 } else { 0 };
+        }
+    }
+    let init_opaque = Color4::new(100, 100, 100, 255);
+    let init_trans = Color4::new(10, 20, 30, 128);
+    let mut colors = [init_opaque, init_trans];
+    let orig_ok: Vec<[f32; 4]> = colors
+        .iter()
+        .map(|&c| oklab::bgra_u8_to_oklaba_f32(c))
+        .collect();
+    let max_de = solve_global_region_colors(&img, &seg_map, &mut colors, &orig_ok, &[]);
+    assert!(
+        max_de > 0.05 && max_de <= 0.065,
+        "expected Oklab drift clamped near 0.06, got {max_de}"
+    );
+    assert_eq!(
+        colors[1], init_trans,
+        "semi-transparent region must remain untouched"
+    );
 }
 
 #[test]

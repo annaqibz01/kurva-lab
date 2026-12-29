@@ -139,35 +139,6 @@ pub fn oklaba_dist_sq_f32(a: [f32; 4], b: [f32; 4]) -> f32 {
     d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3
 }
 
-/// Converts BGRA `u8` to linear-light `[r_lin, g_lin, b_lin, alpha]` in `f32`.
-#[inline]
-pub fn bgra_u8_to_linear_rgba_f32(c: Color4<u8>) -> [f32; 4] {
-    let lut = &*SRGB_TO_LINEAR_U8;
-    [
-        lut[c.d[2] as usize],
-        lut[c.d[1] as usize],
-        lut[c.d[0] as usize],
-        c.d[3] as f32 * INV_255_F32,
-    ]
-}
-
-/// Converts linear-light `[r_lin, g_lin, b_lin, alpha]` to Oklab `[L, a, b, alpha]`.
-#[inline]
-pub fn linear_rgba_to_oklaba_f32(c: [f32; 4]) -> [f32; 4] {
-    linear_rgb_to_oklaba_f32(c[0], c[1], c[2], c[3])
-}
-
-/// Converts linear-light `[r_lin, g_lin, b_lin, alpha]` to clamped sRGB BGRA `u8`.
-#[inline]
-pub fn linear_rgba_f32_to_bgra_u8(c: [f32; 4]) -> Color4<u8> {
-    Color4::new(
-        (linear_to_srgb_f32(c[2]) * 255.0 + 0.5).clamp(0.0, 255.0) as u8,
-        (linear_to_srgb_f32(c[1]) * 255.0 + 0.5).clamp(0.0, 255.0) as u8,
-        (linear_to_srgb_f32(c[0]) * 255.0 + 0.5).clamp(0.0, 255.0) as u8,
-        (c[3].clamp(0.0, 1.0) * 255.0 + 0.5).clamp(0.0, 255.0) as u8,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,23 +183,5 @@ mod tests {
         let white = bgra_u8_to_oklaba_f32(Color4::new(255, 255, 255, 255));
         let d2 = oklaba_dist_sq_f32(black, white);
         assert!((d2 - 1.0).abs() < 1e-4, "expected ~1.0, got {d2}");
-    }
-
-    #[test]
-    fn linear_rgba_roundtrip_matches_bgra_u8() {
-        let samples = [
-            Color4::new(0u8, 0, 0, 255),
-            Color4::new(255, 255, 255, 255),
-            Color4::new(12, 128, 243, 200),
-            Color4::new(255, 0, 127, 0),
-        ];
-        for c in samples {
-            let lin = bgra_u8_to_linear_rgba_f32(c);
-            let back = linear_rgba_f32_to_bgra_u8(lin);
-            assert_eq!(back, c, "expected exact roundtrip for {c:?}, got {back:?}");
-            let lab_via_lin = linear_rgba_to_oklaba_f32(lin);
-            let lab_direct = bgra_u8_to_oklaba_f32(c);
-            assert!(oklaba_dist_sq_f32(lab_via_lin, lab_direct) < 1e-12);
-        }
     }
 }
