@@ -237,7 +237,7 @@ impl Tracer {
         (node_indices, elems)
     }
 
-    fn remove_redundant_nodes(&mut self, vi: &mut VectorImage, is_aa: bool) {
+    fn mark_perimeter_nodes(&mut self) {
         let perim_count = 2 * (self.w + self.h);
         let limit = perim_count.min(self.tmp_nodes.len());
         for node in self.tmp_nodes.iter_mut().take(limit) {
@@ -246,92 +246,93 @@ impl Tracer {
             }
             node.flags |= 0x80;
         }
+    }
 
-        if !is_aa {
-            for reg in &vi.regions {
-                let n = reg.node_indices.len();
-                if n < 20 {
+    fn mark_pattern_redundant_nodes(&mut self, vi: &VectorImage) {
+        for reg in &vi.regions {
+            let n = reg.node_indices.len();
+            if n < 20 {
+                continue;
+            }
+            let mut run_len = 0i32;
+            let mut last_dx = 0i32;
+            let mut last_dy = 0i32;
+            let mut x_bits = 0u32;
+            let mut y_bits = 0u32;
+
+            for t in 1..=(n + 30) {
+                let i = reg.node_indices[(t - 1) % n];
+                let j = reg.node_indices[t % n];
+                if (self.tmp_nodes[i].flags & 0x40) != 0
+                    || (self.tmp_nodes[j].flags & 0x80) != 0
+                    || self.tmp_nodes[i].node_type == 3
+                    || self.tmp_nodes[j].node_type == 3
+                {
+                    run_len = 0;
+                    x_bits = 0;
+                    y_bits = 0;
+                    last_dx = 0;
+                    last_dy = 0;
                     continue;
                 }
-                let mut run_len = 0i32;
-                let mut last_dx = 0i32;
-                let mut last_dy = 0i32;
-                let mut x_bits = 0u32;
-                let mut y_bits = 0u32;
+                if t > 30 {
+                    self.tmp_nodes[i].flags |= 0x80;
+                }
+                let dx = (self.tmp_nodes[i].pos.x - self.tmp_nodes[j].pos.x).round() as i32;
+                let dy = (self.tmp_nodes[i].pos.y - self.tmp_nodes[j].pos.y).round() as i32;
 
-                for t in 1..=(n + 30) {
-                    let i = reg.node_indices[(t - 1) % n];
-                    let j = reg.node_indices[t % n];
-                    if (self.tmp_nodes[i].flags & 0x40) != 0
-                        || (self.tmp_nodes[j].flags & 0x80) != 0
-                        || self.tmp_nodes[i].node_type == 3
-                        || self.tmp_nodes[j].node_type == 3
+                if dx != 0 && last_dx != 0 && dx != last_dx {
+                    run_len = 1;
+                    x_bits = 1;
+                    y_bits = u32::from(dy != 0);
+                    last_dx = dx;
+                    if dy != 0 {
+                        last_dy = dy;
+                    }
+                    continue;
+                } else if dy != 0 && last_dy != 0 && dy != last_dy {
+                    run_len = 1;
+                    y_bits = 1;
+                    x_bits = u32::from(dx != 0);
+                    last_dy = dy;
+                    if dx != 0 {
+                        last_dx = dx;
+                    }
+                    continue;
+                } else {
+                    x_bits = (x_bits << 1) | u32::from(dx != 0);
+                    y_bits = (y_bits << 1) | u32::from(dy != 0);
+                    run_len += 1;
+                    if dx != 0 {
+                        last_dx = dx;
+                    }
+                    if dy != 0 {
+                        last_dy = dy;
+                    }
+                }
+
+                if run_len > 4 {
+                    let eff_len = if run_len == 32 { 31 } else { run_len };
+                    if let Some((len, keep_mask)) = match_compiled_pattern(x_bits, y_bits, eff_len)
                     {
+                        for m in 0..=len {
+                            if ((keep_mask >> m) & 1) == 0 {
+                                let nid = reg.node_indices[(t + n - m as usize) % n];
+                                self.tmp_nodes[nid].flags |= 0xc0;
+                            }
+                        }
                         run_len = 0;
                         x_bits = 0;
                         y_bits = 0;
                         last_dx = 0;
                         last_dy = 0;
-                        continue;
-                    }
-                    if t > 30 {
-                        self.tmp_nodes[i].flags |= 0x80;
-                    }
-                    let dx = (self.tmp_nodes[i].pos.x - self.tmp_nodes[j].pos.x).round() as i32;
-                    let dy = (self.tmp_nodes[i].pos.y - self.tmp_nodes[j].pos.y).round() as i32;
-
-                    if dx != 0 && last_dx != 0 && dx != last_dx {
-                        run_len = 1;
-                        x_bits = 1;
-                        y_bits = u32::from(dy != 0);
-                        last_dx = dx;
-                        if dy != 0 {
-                            last_dy = dy;
-                        }
-                        continue;
-                    } else if dy != 0 && last_dy != 0 && dy != last_dy {
-                        run_len = 1;
-                        y_bits = 1;
-                        x_bits = u32::from(dx != 0);
-                        last_dy = dy;
-                        if dx != 0 {
-                            last_dx = dx;
-                        }
-                        continue;
-                    } else {
-                        x_bits = (x_bits << 1) | u32::from(dx != 0);
-                        y_bits = (y_bits << 1) | u32::from(dy != 0);
-                        run_len += 1;
-                        if dx != 0 {
-                            last_dx = dx;
-                        }
-                        if dy != 0 {
-                            last_dy = dy;
-                        }
-                    }
-
-                    if run_len > 4 {
-                        let eff_len = if run_len == 32 { 31 } else { run_len };
-                        if let Some((len, keep_mask)) =
-                            match_compiled_pattern(x_bits, y_bits, eff_len)
-                        {
-                            for m in 0..=len {
-                                if ((keep_mask >> m) & 1) == 0 {
-                                    let nid = reg.node_indices[(t + n - m as usize) % n];
-                                    self.tmp_nodes[nid].flags |= 0xc0;
-                                }
-                            }
-                            run_len = 0;
-                            x_bits = 0;
-                            y_bits = 0;
-                            last_dx = 0;
-                            last_dy = 0;
-                        }
                     }
                 }
             }
         }
+    }
 
+    fn prune_flagged_nodes(&mut self, vi: &mut VectorImage) {
         for reg in &mut vi.regions {
             let n = reg.node_indices.len();
             if n < 3 {
@@ -358,6 +359,14 @@ impl Tracer {
                 reg.contour_elements = keep_e;
             }
         }
+    }
+
+    fn remove_redundant_nodes(&mut self, vi: &mut VectorImage, is_aa: bool) {
+        self.mark_perimeter_nodes();
+        if !is_aa {
+            self.mark_pattern_redundant_nodes(vi);
+        }
+        self.prune_flagged_nodes(vi);
     }
 
     fn finalize(&self, vi: &mut VectorImage) {
