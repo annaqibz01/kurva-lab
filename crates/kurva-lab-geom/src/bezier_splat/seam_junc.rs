@@ -22,7 +22,7 @@ pub(super) struct JunctionCtx<'a> {
 
 use super::band::{BandInput, SplatScratch, extract_band_samples, project_band_to_cubic};
 use super::edge_pass::resolve_effective_faces;
-use super::math::{approx_control_poly_len, smoothstep_alpha};
+use super::math::{approx_control_poly_len, box_filter_alpha, smoothstep_alpha};
 
 /// Context for pixel-gated internal seam G1 tangent smoothing.
 #[derive(Clone, Copy)]
@@ -41,13 +41,18 @@ fn eval_band_mse(
     band: &super::band::BandSamples,
     band_radius: f64,
     inv_tau: f32,
+    use_box_filter: bool,
     scratch: &mut SplatScratch,
 ) -> Option<f64> {
     project_band_to_cubic(cp, m, band, band_radius, true, scratch);
     let mut err_sum = 0.0_f64;
     let mut w_sum = 0.0_f64;
     for i in 0..band.t_tgt.len() {
-        let a = smoothstep_alpha(scratch.sd[i], scratch.w_ang[i], inv_tau);
+        let a = if use_box_filter {
+            box_filter_alpha(scratch.sd[i], scratch.w_ang[i])
+        } else {
+            smoothstep_alpha(scratch.sd[i], scratch.w_ang[i], inv_tau)
+        };
         let r = (a - band.t_tgt[i]) as f64;
         let w = band.wt[i] as f64;
         err_sum += w * r * r;
@@ -63,6 +68,7 @@ struct SeamBands<'a> {
     band_b: &'a super::band::BandSamples,
     band_radius: f64,
     inv_tau: f32,
+    use_box_filter: bool,
 }
 
 fn eval_pair_mse_cached(
@@ -71,8 +77,24 @@ fn eval_pair_mse_cached(
     sb: &SeamBands<'_>,
     scratch: &mut SplatScratch,
 ) -> Option<f64> {
-    let ea = eval_band_mse(ca, sb.ma, sb.band_a, sb.band_radius, sb.inv_tau, scratch)?;
-    let eb = eval_band_mse(cb, sb.mb, sb.band_b, sb.band_radius, sb.inv_tau, scratch)?;
+    let ea = eval_band_mse(
+        ca,
+        sb.ma,
+        sb.band_a,
+        sb.band_radius,
+        sb.inv_tau,
+        sb.use_box_filter,
+        scratch,
+    )?;
+    let eb = eval_band_mse(
+        cb,
+        sb.mb,
+        sb.band_b,
+        sb.band_radius,
+        sb.inv_tau,
+        sb.use_box_filter,
+        scratch,
+    )?;
     Some(0.5 * (ea + eb))
 }
 
@@ -211,6 +233,7 @@ fn apply_seam_g1_pair_gated(
         band_b: &band_b,
         band_radius: pctx.band_inp.params.band_radius,
         inv_tau: pctx.inv_tau,
+        use_box_filter: pctx.band_inp.params.use_box_filter_seam_g1,
     };
     let Some(base_mse) = eval_pair_mse_cached(&ca.cp, &cb.cp, &sb, scratch) else {
         scratch.band = band_a;
