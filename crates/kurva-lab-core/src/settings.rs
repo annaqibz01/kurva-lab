@@ -171,6 +171,9 @@ pub struct ExporterSettings {
     pub allow_adaptive_stroke: bool,
 }
 
+/// Legacy seam-sealing stroke width (`3/32 px = 0.09375`) matching `v1.1` / `vector-machine-re`.
+pub const LEGACY_SEAM_STROKE_PX: f64 = 3.0 / 32.0;
+
 impl Default for ExporterSettings {
     fn default() -> Self {
         Self {
@@ -180,7 +183,7 @@ impl Default for ExporterSettings {
             dxf_mode: 2,
             is_background_shape: Vec::new(),
             use_z_order_stacking: false,
-            stroke_width: 0.09375,
+            stroke_width: LEGACY_SEAM_STROKE_PX,
             stroke_round_join: false,
             allow_adaptive_stroke: true,
         }

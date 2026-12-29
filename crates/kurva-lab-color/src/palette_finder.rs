@@ -29,8 +29,8 @@ impl Default for PaletteFinder {
             peak_colors: Vec::new(),
             peak_weights: Vec::new(),
             candidate_palettes: vec![Palette::default(); 13],
-            candidate_costs: vec![1e6; 13],
-            candidate_sse: vec![1e6; 13],
+            candidate_costs: vec![f64::INFINITY; 13],
+            candidate_sse: vec![f64::INFINITY; 13],
             best_num_colors: 2,
             palette_mode_tag: "2".to_string(),
         }
@@ -49,8 +49,10 @@ pub fn randomize_color() -> Color4<f32> {
 #[inline]
 fn oklab_bin_idx(cf: [f32; 4]) -> usize {
     let bl = (cf[0].clamp(0.0, 0.9999) * 16.0) as usize;
-    let ba = (((cf[1] + 0.4) / 0.8).clamp(0.0, 0.9999) * 16.0) as usize;
-    let bb = (((cf[2] + 0.4) / 0.8).clamp(0.0, 0.9999) * 16.0) as usize;
+    let ba =
+        (((cf[1] - oklab::OKLAB_A_MIN) / oklab::OKLAB_A_SPAN).clamp(0.0, 0.9999) * 16.0) as usize;
+    let bb =
+        (((cf[2] - oklab::OKLAB_B_MIN) / oklab::OKLAB_B_SPAN).clamp(0.0, 0.9999) * 16.0) as usize;
     (bl << 8) | (ba << 4) | bb
 }
 
@@ -181,8 +183,8 @@ struct KmeansConfig<'a> {
 impl PaletteFinder {
     pub fn initialize(&mut self) {
         self.candidate_palettes = vec![Palette::default(); 13];
-        self.candidate_costs = vec![1e6; 13];
-        self.candidate_sse = vec![1e6; 13];
+        self.candidate_costs = vec![f64::INFINITY; 13];
+        self.candidate_sse = vec![f64::INFINITY; 13];
         self.peak_colors.clear();
         self.peak_weights.clear();
         self.best_num_colors = 2;
@@ -351,8 +353,8 @@ impl PaletteFinder {
     ) {
         let mc = max_colors.clamp(2, 12);
         self.candidate_palettes = vec![Palette::default(); 13];
-        self.candidate_costs = vec![1e6; 13];
-        self.candidate_sse = vec![1e6; 13];
+        self.candidate_costs = vec![f64::INFINITY; 13];
+        self.candidate_sse = vec![f64::INFINITY; 13];
 
         let (px, weights) = preconvert_pixels_and_weights(img, edge, is_aa);
         let results: Vec<(usize, Palette, f64)> = (2..=mc)
@@ -372,7 +374,7 @@ impl PaletteFinder {
             })
             .collect();
 
-        let mut best_cost = 1e300_f64;
+        let mut best_cost = f64::INFINITY;
         self.best_num_colors = 2;
         for (k, pal, sse) in results {
             let cost = self.palette_cost(sse, k);
@@ -399,10 +401,10 @@ impl PaletteFinder {
         packed.dedup();
         let unique_count = packed.len();
 
-        let mut by_cost = [(1e6_f64, -1i32); 13];
-        let mut by_err = [(1e6_f64, -1i32); 13];
-        let mut min_err = 1e300_f64;
-        let mut max_err = -1e300_f64;
+        let mut by_cost = [(f64::INFINITY, -1i32); 13];
+        let mut by_err = [(f64::INFINITY, -1i32); 13];
+        let mut min_err = f64::INFINITY;
+        let mut max_err = f64::NEG_INFINITY;
         for k in 2..=12 {
             by_cost[k] = (self.candidate_costs[k], k as i32);
             by_err[k] = (self.candidate_sse[k], k as i32);

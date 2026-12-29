@@ -62,9 +62,13 @@ Adobe_Illustrator_AI5 /initialize get exec\n\
 1 1 1 1 0 0 0 79 128 255 Lb\n\
 (Layer 1) Ln\n\
 10.43 M\n\
-0.09375 w\n\
+{4} w\n\
 [] 0.0000 d\n",
-        im.0, im.1, im.0 as f64, im.1 as f64
+        im.0,
+        im.1,
+        im.0 as f64,
+        im.1 as f64,
+        kurva_lab_core::LEGACY_SEAM_STROKE_PX
     );
 
     let paint_op = if settings.shape_stroking_mode == 0 {

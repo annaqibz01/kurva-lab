@@ -4,8 +4,7 @@
 //! `// SAFETY:` invariants and backed by portable scalar fallbacks.
 
 use crate::Color4;
-
-const INV_255_GM: f32 = 0.003_921_569_f32;
+use crate::math::INV_255_F32;
 
 /// Scalar 4-channel squared Euclidean distance.
 #[inline]
@@ -79,10 +78,10 @@ pub fn dot_f64_slice(a: &[f64], b: &[f64]) -> f64 {
 pub fn sum_err_sq_rgba_batch_scalar(rendered: &[[f32; 4]], src: &[Color4<u8>]) -> f64 {
     let mut sum = 0.0_f64;
     for (&out, &uc) in rendered.iter().zip(src.iter()) {
-        let f0 = out[0] - uc.d[0] as f32 * INV_255_GM;
-        let f1 = out[1] - uc.d[1] as f32 * INV_255_GM;
-        let f2 = out[2] - uc.d[2] as f32 * INV_255_GM;
-        let f3 = out[3] - uc.d[3] as f32 * INV_255_GM;
+        let f0 = out[0] - uc.d[0] as f32 * INV_255_F32;
+        let f1 = out[1] - uc.d[1] as f32 * INV_255_F32;
+        let f2 = out[2] - uc.d[2] as f32 * INV_255_F32;
+        let f3 = out[3] - uc.d[3] as f32 * INV_255_F32;
         sum += (f3 * f3 + f1 * f1 + f0 * f0 + f2 * f2) as f64;
     }
     sum
@@ -178,7 +177,7 @@ unsafe fn sum_err_sq_rgba_batch_avx2(rendered: &[[f32; 4]], src: &[Color4<u8>]) 
     use std::arch::x86_64::*;
 
     let n = rendered.len().min(src.len());
-    let inv = _mm256_set1_ps(INV_255_GM);
+    let inv = _mm256_set1_ps(INV_255_F32);
     let mut sum = 0.0_f64;
     let mut i = 0usize;
     while i + 2 <= n {
@@ -208,10 +207,10 @@ unsafe fn sum_err_sq_rgba_batch_avx2(rendered: &[[f32; 4]], src: &[Color4<u8>]) 
     while i < n {
         let out = rendered[i];
         let uc = src[i];
-        let f0 = out[0] - uc.d[0] as f32 * INV_255_GM;
-        let f1 = out[1] - uc.d[1] as f32 * INV_255_GM;
-        let f2 = out[2] - uc.d[2] as f32 * INV_255_GM;
-        let f3 = out[3] - uc.d[3] as f32 * INV_255_GM;
+        let f0 = out[0] - uc.d[0] as f32 * INV_255_F32;
+        let f1 = out[1] - uc.d[1] as f32 * INV_255_F32;
+        let f2 = out[2] - uc.d[2] as f32 * INV_255_F32;
+        let f3 = out[3] - uc.d[3] as f32 * INV_255_F32;
         sum += (f3 * f3 + f1 * f1 + f0 * f0 + f2 * f2) as f64;
         i += 1;
     }

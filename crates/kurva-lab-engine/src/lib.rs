@@ -433,17 +433,37 @@ impl VectorEngine {
         reset_my_prng_vm(1);
         self.prepare_work_image();
         let t_edge = Instant::now();
-        self.edge_image.update(&self.work_img);
+        let noise_sigma = match self.engine_mode {
+            EngineMode::LegacyV1_1 => {
+                self.edge_image.update(&self.work_img);
+                0.0_f32
+            }
+            EngineMode::VectorGraphV2 => self.edge_image.update_oklab_adaptive(&self.work_img),
+        };
         tm.edge_ms = t_edge.elapsed().as_secs_f64() * 1000.0;
 
         let t_pal = Instant::now();
         let (seg_params, sub_params, smooth_params, bez_params) = self.load_preset(preset_code);
         let _ = run_classify_prng_pass;
+        // Clean digital logos (σ_n < 0.2 * Oklab JND) skip bilateral denoising to preserve crisp corners.
+        const CLEAN_NOISE_SKIP_SIGMA: f32 = 0.004;
+        const BILATERAL_SIGMA_S: f32 = 1.2; // 5x5 kernel half-width 2 / 1.65
+        const BILATERAL_SIGMA_R_LEGACY: f32 = 0.035;
         let use_bilateral =
             !use_fixed_palette && self.work_img.width().min(self.work_img.height()) > 64;
+        let (apply_bilateral, sigma_r) = match self.engine_mode {
+            EngineMode::LegacyV1_1 => (use_bilateral, BILATERAL_SIGMA_R_LEGACY),
+            EngineMode::VectorGraphV2 => {
+                let adaptive_r = (2.5_f32 * noise_sigma).clamp(0.015_f32, 0.065_f32);
+                (
+                    use_bilateral && noise_sigma >= CLEAN_NOISE_SKIP_SIGMA,
+                    adaptive_r,
+                )
+            }
+        };
         let seg_img_owned;
-        let seg_img = if use_bilateral {
-            seg_img_owned = apply_bilateral_oklab_5x5(&self.work_img, 1.2, 0.035);
+        let seg_img = if apply_bilateral {
+            seg_img_owned = apply_bilateral_oklab_5x5(&self.work_img, BILATERAL_SIGMA_S, sigma_r);
             &seg_img_owned
         } else {
             &self.work_img

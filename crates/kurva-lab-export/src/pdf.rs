@@ -45,7 +45,8 @@ pub fn export_pdf(
     offsets[5] = buf.len();
     buf.extend_from_slice(b"5 0 obj\r\n<</Length 6 0 R>>\r\nstream\r\n");
     let stream_start = buf.len();
-    buf.extend_from_slice(b"0.09375 w\r\n");
+    let stroke_line = format!("{} w\r\n", kurva_lab_core::LEGACY_SEAM_STROKE_PX);
+    buf.extend_from_slice(stroke_line.as_bytes());
 
     let mut content = String::new();
     let paint_op = if settings.shape_stroking_mode == 0 {

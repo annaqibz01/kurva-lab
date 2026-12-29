@@ -65,7 +65,13 @@ pub(super) fn emit_dxf_refs(
 }
 
 fn emit_dxf_polyline(dw: &mut DxfWriter, cp: &[Vec2<f64>; 4], reverse: bool, cfg: EmitCfg<'_>) {
-    let thresh = if cfg.dxf_mode == 1 { 0.002 } else { 0.0005 };
+    const DXF_FLATTEN_TOL_FAST: f64 = 0.002;
+    const DXF_FLATTEN_TOL_FINE: f64 = 0.0005;
+    let thresh = if cfg.dxf_mode == 1 {
+        DXF_FLATTEN_TOL_FAST
+    } else {
+        DXF_FLATTEN_TOL_FINE
+    };
     let lp = if reverse {
         [cp[3], cp[2], cp[1], cp[0]]
     } else {

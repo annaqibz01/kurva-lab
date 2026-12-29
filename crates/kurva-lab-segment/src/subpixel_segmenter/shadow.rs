@@ -4,7 +4,7 @@ use kurva_lab_core::{
     Array2, Color4, NEIGHBORS8_I, NEIGHBORS8_J, Palette, PixelSegment, PixelSegmentation,
 };
 
-use super::INV_255_SP;
+use super::INV_255_F32;
 use super::state::ExactSubPixelState;
 
 /// Pre-trained decision tree matching `isProbablyShadowingSegment` from `segmenters.cpp`.
@@ -84,7 +84,7 @@ impl ExactSubPixelState {
         let lum = 0.11 * s.mean_color_f[0] as f64
             + 0.59 * s.mean_color_f[1] as f64
             + 0.30 * s.mean_color_f[2] as f64;
-        let mut min_d = 1e100_f64;
+        let mut min_d = f64::INFINITY;
         for &nb in nbs {
             if nb < 0 || nb as usize >= n_seg {
                 continue;
@@ -147,7 +147,8 @@ impl ExactSubPixelState {
         } else {
             0.0
         };
-        f[39] = min_d;
+        // Preserve legacy tree's no-neighbor value at feature boundary until clean_v2 (Phase 2).
+        f[39] = if min_d.is_finite() { min_d } else { 1e100_f64 };
         f
     }
 
@@ -180,10 +181,10 @@ impl ExactSubPixelState {
         }
         let uc = *img.get(x as usize, y as usize);
         let nb = [
-            uc.d[0] as f32 * INV_255_SP,
-            uc.d[1] as f32 * INV_255_SP,
-            uc.d[2] as f32 * INV_255_SP,
-            uc.d[3] as f32 * INV_255_SP,
+            uc.d[0] as f32 * INV_255_F32,
+            uc.d[1] as f32 * INV_255_F32,
+            uc.d[2] as f32 * INV_255_F32,
+            uc.d[3] as f32 * INV_255_F32,
         ];
         let d = (nb[3] - px[3]) * (nb[3] - px[3])
             + (nb[0] - px[0]) * (nb[0] - px[0])
@@ -234,18 +235,18 @@ impl ExactSubPixelState {
         while !todo.is_empty() {
             let mut best_i = 0usize;
             let mut best_seg = -1i32;
-            let mut best_c = 1e10_f32;
+            let mut best_c = f32::INFINITY;
             let mut found = false;
             for (i, &k) in todo.iter().enumerate() {
                 let uc = img.data()[k];
                 let px = [
-                    uc.d[0] as f32 * INV_255_SP,
-                    uc.d[1] as f32 * INV_255_SP,
-                    uc.d[2] as f32 * INV_255_SP,
-                    uc.d[3] as f32 * INV_255_SP,
+                    uc.d[0] as f32 * INV_255_F32,
+                    uc.d[1] as f32 * INV_255_F32,
+                    uc.d[2] as f32 * INV_255_F32,
+                    uc.d[3] as f32 * INV_255_F32,
                 ];
                 let (x, y) = ((k % self.w) as i32, (k / self.w) as i32);
-                let mut c = 1e10_f32;
+                let mut c = f32::INFINITY;
                 let mut seg_id = -1i32;
                 let mut ok = self.compute_aa_swap_in_dir(img, x - 1, y, px, &mut c, &mut seg_id);
                 ok = self.compute_aa_swap_in_dir(img, x + 1, y, px, &mut c, &mut seg_id) || ok;

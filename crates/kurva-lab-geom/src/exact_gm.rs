@@ -5,9 +5,10 @@
 //! - Fallback to `src` when `has_neg_area_large || |sum_area - 1.0| > 0.001`.
 //! - Potential sum order: `(f3*f3 + f1*f1 + f0*f0 + 0.0f + f2*f2) as f64`, scaled by `0.5`.
 
-use kurva_lab_core::{Array2, Color4, PixelMap, Vec2, VectorImage};
+use kurva_lab_core::{Array2, Color4, INV_255_F32, PixelMap, Vec2, VectorImage};
 
-const INV_255_GM: f32 = 0.003_921_569_f32;
+/// Pixel-coverage mass conservation tolerance before falling back to `src`.
+const GM_AREA_CONSERVATION_TOL: f64 = 1e-3;
 
 #[derive(Clone, Copy)]
 struct CrumbSpec {
@@ -106,10 +107,10 @@ impl ExactGmEngine {
 
     #[inline]
     fn pixel_err_sq(out: [f32; 4], uc: Color4<u8>) -> f64 {
-        let f0 = out[0] - uc.d[0] as f32 * INV_255_GM;
-        let f1 = out[1] - uc.d[1] as f32 * INV_255_GM;
-        let f2 = out[2] - uc.d[2] as f32 * INV_255_GM;
-        let f3 = out[3] - uc.d[3] as f32 * INV_255_GM;
+        let f0 = out[0] - uc.d[0] as f32 * INV_255_F32;
+        let f1 = out[1] - uc.d[1] as f32 * INV_255_F32;
+        let f2 = out[2] - uc.d[2] as f32 * INV_255_F32;
+        let f3 = out[3] - uc.d[3] as f32 * INV_255_F32;
         (f3 * f3 + f1 * f1 + f0 * f0 + f2 * f2) as f64
     }
 
@@ -151,7 +152,7 @@ impl ExactGmEngine {
                             if rid >= 0 && (rid as usize) < n_regs {
                                 let col = vi.regions[rid as usize].color;
                                 for (dc, &sc) in dst.iter_mut().zip(col.d.iter()) {
-                                    *dc = sc as f32 * INV_255_GM;
+                                    *dc = sc as f32 * INV_255_F32;
                                 }
                             }
                         }
@@ -164,7 +165,7 @@ impl ExactGmEngine {
                         if rid >= 0 && (rid as usize) < n_regs {
                             let col = vi.regions[rid as usize].color;
                             for (dc, &sc) in dst.iter_mut().zip(col.d.iter()) {
-                                *dc = sc as f32 * INV_255_GM;
+                                *dc = sc as f32 * INV_255_F32;
                             }
                         }
                     }
@@ -606,18 +607,18 @@ impl ExactGmEngine {
             let col_uc = vi.regions[r as usize].color;
             let af = area as f32;
             for c in 0..4 {
-                out[c] += af * (col_uc.d[c] as f32 * INV_255_GM);
+                out[c] += af * (col_uc.d[c] as f32 * INV_255_F32);
             }
             if area < 0.0 && vi.regions[r as usize].node_indices.len() > 4 {
                 has_neg_area_large = true;
             }
             p = self.crumbs[last].next;
         }
-        if has_neg_area_large || (sum_area - 1.0).abs() > 0.001 {
+        if has_neg_area_large || (sum_area - 1.0).abs() > GM_AREA_CONSERVATION_TOL {
             self.grid[cell].head = 0;
             let uc = *img.get(px, py);
             for c in 0..4 {
-                out[c] = uc.d[c] as f32 * INV_255_GM;
+                out[c] = uc.d[c] as f32 * INV_255_F32;
             }
             self.rendered[cell] = out;
             return -1.0;
@@ -674,7 +675,7 @@ impl ExactGmEngine {
         let out = self.rendered[cell];
         let mut err = [0.0_f32; 4];
         for c in 0..4 {
-            err[c] = out[c] - uc.d[c] as f32 * INV_255_GM;
+            err[c] = out[c] - uc.d[c] as f32 * INV_255_F32;
         }
 
         let mut cur_reg = -1i32;
@@ -690,10 +691,10 @@ impl ExactGmEngine {
                 reg_first = cur;
                 n_elem = vi.regions[r as usize].node_indices.len();
                 let col_uc = vi.regions[r as usize].color;
-                let c0 = col_uc.d[0] as f32 * INV_255_GM;
-                let c1 = col_uc.d[1] as f32 * INV_255_GM;
-                let c2 = col_uc.d[2] as f32 * INV_255_GM;
-                let c3 = col_uc.d[3] as f32 * INV_255_GM;
+                let c0 = col_uc.d[0] as f32 * INV_255_F32;
+                let c1 = col_uc.d[1] as f32 * INV_255_F32;
+                let c2 = col_uc.d[2] as f32 * INV_255_F32;
+                let c3 = col_uc.d[3] as f32 * INV_255_F32;
                 d_e =
                     (c0 * err[0] + 0.0_f32 + c1 * err[1] + c2 * err[2] + c3 * err[3]) as f64 * 0.5;
             }
