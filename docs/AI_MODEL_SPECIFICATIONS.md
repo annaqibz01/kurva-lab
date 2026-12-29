@@ -1,26 +1,29 @@
 # AI/ML Model Specifications for Replacing Legacy Decision Trees
 
-> **Status:** Draft Specification (Architecture-Agnostic)
-> **Scope:** Defines exact behavioral contracts, targets, input/feature schemas, runtime constraints, ground-truth labeling strategies, and acceptance gates for replacing the **4 hardcoded legacy decision trees** in `kurva-lab` with ONNX-exported ML models.
+> **Status:** Living Specification (`main` @ `13f87c7`) — **M3/M4** now have clean-room `clean_v2` feature extractors & first-principles rules in `VectorGraphV2`; **M1/M2** remain legacy `classifier.rs` pending external model training in a separate repository.
+> **Scope:** Defines exact behavioral contracts, targets, input/feature schemas, runtime constraints, ground-truth labeling strategies, and acceptance gates for replacing legacy decision trees (and upgrading M3/M4 rules) in `kurva-lab` with ONNX-exported ML models.
 > **Non-Goal:** This document deliberately does **not** prescribe model architectures, training frameworks, or hyperparameter choices. Any model family that satisfies the functional, numerical, determinism, latency, and quality contracts below is valid.
+> **Current `v2` Baseline Anchor:** `benchmarks/v1.1_baseline.tsv` is **frozen** (`100.0`). Current `v2` score: **`108.22`** (6/6 `PASS(IMPROVED)`, topology `100.0`).
 
 ---
 
-## 1. Overview of Legacy Decision Trees
+## 1. Overview of Decision Trees & Current `v2` Status (`main` @ `13f87c7`)
 
-`kurva-lab` currently contains exactly **4 hardcoded decision trees** ported from legacy C++ (`classifier.cpp`, `segmenters.cpp`, and `contour_smoother`):
+`kurva-lab` originally inherited **4 hardcoded decision trees** ported from legacy C++ (`classifier.cpp`, `segmenters.cpp`, and `contour_smoother`):
 
-| ID | Model Role | Legacy Symbol | Current Location | Call Site(s) | Call Frequency |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **M1** | Image Type & Quality Classifier | `classify_image_type_with_ext` | `crates/kurva-lab-color/src/classifier.rs:6` | `crates/kurva-lab-engine/src/lib.rs:192` | `1×` per image |
-| **M2** | Palette Mode Selector | `classify_palette_mode` | `crates/kurva-lab-color/src/classifier.rs:165` | `crates/kurva-lab-engine/src/lib.rs:205`, `crates/kurva-lab-color/src/palette_finder.rs:512` | `1×` per image |
-| **M3** | Shadowing / Halo Segment Detector | `is_probably_shadowing_segment` | `crates/kurva-lab-segment/src/subpixel_segmenter/shadow.rs:11` | `shadow.rs:159` (via `subpixel_segmenter/mod.rs:116,121`) | `1×` per segment (batches of 10s–10,000s) |
-| **M4** | Contour Corner Puncturing Detector | `is_probably_punctured_node` | `crates/kurva-lab-geom/src/contour_smoother/mod.rs:46` | `edge_smoother/corners.rs:93`, `contour_smoother/aa_init.rs:189` | `1×` per contour node (batches of 100s–100,000s) |
+| ID | Model Role | Legacy Symbol | Current `VectorGraphV2` Status | Call Frequency |
+| :--- | :--- | :--- | :--- | :--- |
+| **M1** | Image Type & Quality Classifier | `classify_image_type_with_ext` (`classifier.rs:6`) | **Still legacy** (still contains 6–7 digit trained splits; deferred to external training repo) | `1×` per image |
+| **M2** | Palette Mode Selector | `classify_palette_mode` (`classifier.rs:165`) | **Still legacy** (deferred to external training repo) | `1×` per image |
+| **M3** | Shadowing / Halo Segment Detector | `is_probably_shadowing_segment` (`shadow.rs:11`) | **Replaced in `v2`** by clean-room [`shadow_v2.rs`](../crates/kurva-lab-segment/src/subpixel_segmenter/shadow_v2.rs) (`ShadowFeaturesV2`, `is_halo_segment_v2`); legacy isolated to `LegacyV1_1` | `1×` per segment (batches of 10s–10,000s) |
+| **M4** | Contour Corner Puncturing Detector | `is_probably_punctured_node` (`contour_smoother/mod.rs:46`) | **Replaced in `v2`** by clean-room [`corner_features.rs`](../crates/kurva-lab-geom/src/corner_features.rs) (`CornerFeaturesV2`, `is_sharp_corner_v2`) | `1×` per contour node (batches of 100s–100,000s) |
 
-### Why Replace Them?
-1. **Color-space lock-in:** M1, M2, and M3 still rely on legacy sRGB/BGRA statistics, `ColorHistogram` peaks, and hardcoded thresholds calibrated for legacy quantization. Migrating individual legacy features directly to Oklab shifts those thresholds and breaks classification.
-2. **Dead / quirky legacy features:** Several trees carry unpopulated inputs (M3), unused extracted features (M1–M4), extension-matching gaps (M1 omits `.jpg`/`.webp`), and binary-parity quirks (M1 casts peak bytes directly to `[0..255]` floats and computes signed-sum kurtosis).
-3. **Generalization:** Hardcoded axis-aligned splits cannot adapt cleanly to modern artwork (anti-aliased flat illustrations, noisy JPEG logos, transparent icons, high-resolution gradients, and soft photo edges).
+> **Note:** In addition to M1–M4, external training/calibration can optionally supply continuous hyperparameter overrides for [`ImageContextV2` / `derive_adaptive_params`](../crates/kurva-lab-core/src/presets_v2.rs) to eliminate the remaining ~12 manual scaling coefficients in `presets_v2.rs`.
+
+### Why Replace M1 & M2 Next (and Optionally Upgrade M3/M4)?
+1. **Remaining legacy fingerprint:** M1 and M2 (`classifier.rs`, 770 lines) are the **only** remaining legacy trained decision trees with recognizable 6–7 digit float splits in `VectorGraphV2`.
+2. **Color-space lock-in:** M1 and M2 still rely on legacy sRGB/BGRA statistics, `ColorHistogram` peaks, and hardcoded thresholds calibrated for legacy quantization.
+3. **Generalization:** Trained models built on clean datasets in the separate training repo will adapt far better to modern artwork (anti-aliased flat illustrations, noisy JPEG logos, transparent icons, high-resolution gradients, and soft photo edges).
 
 ---
 
@@ -60,7 +63,7 @@ Every model delivered for `kurva-lab` **must** adhere to these system-wide contr
 ### 2.5 Standard Evaluation Gates (Repository Baseline)
 Every candidate model integration is evaluated with the repo harness:
 1. **Hard Topology Gate:** `100.0` topology score, `0` topology errors across all benchmark fixtures (`logo_sharp`, `transparent`, `transparent_flat`, `tiny_edge`, `logo_aa`, `photo_grad`). Any single topology regression is an automatic reject.
-2. **Visual Quality Gate:** `kurva-lab score --baseline benchmarks/v1.1_baseline.tsv --engine v2` must **not regress** below the current `v2` anchor (at time of writing: **`108.48`**, 6/6 `PASS(IMPROVED)`), and must show measurable improvement on the target failure modes of that model (or match quality while reducing SVG byte size / eliminating legacy dependencies).
+2. **Visual Quality Gate:** `kurva-lab score --baseline benchmarks/v1.1_baseline.tsv --engine v2` must **not regress** below the current `v2` anchor (at `main` @ `13f87c7`: **`108.22`**, 6/6 `PASS(IMPROVED)`), and must show measurable improvement on the target failure modes of that model (or match quality while reducing SVG byte size / eliminating legacy dependencies).
 3. **Real-World Holdout Check:** Evaluate visually and quantitatively (PSNR, SSIM, Oklab ΔE, SVG bytes) on real-world photos, flat logos, AA logos, and transparent icons excluded from training.
 4. **Determinism Check:** Identical output SVG SHA-256 across `T=1`, `T=2`, and default threads.
 

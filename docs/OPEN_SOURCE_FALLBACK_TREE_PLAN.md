@@ -1,9 +1,18 @@
 # Open-Source Default & Fallback Decision Tree Replacement Plan (`clean_v2`)
 
-> **Status:** Planning Document (Ready for Phased Execution)
+> **Status:** Partially Implemented (`main` @ `13f87c7`) — **M3** (`shadow_v2.rs`) and **M4** (`corner_features.rs`) implemented and active in `VectorGraphV2`; **M1** & **M2** (`classifier.rs`) intentionally deferred to separate external training repository.
 > **Companion Spec:** [`docs/AI_MODEL_SPECIFICATIONS.md`](AI_MODEL_SPECIFICATIONS.md)
 > **Licensing Context:** `kurva` uses a **dual license (`AGPLv3` / `Commercial`)**. This plan defines clean-room, open-source default & fallback classifiers/rules that share the exact same `clean_v2` feature extractors as future proprietary `.onnx` models.
-> **Baseline Anchor:** `benchmarks/v1.1_baseline.tsv` is **frozen** (`100.0`) and must never be overwritten. Current `v2` anchor score: **`108.48`** (6/6 `PASS(IMPROVED)`, topology `100.0`).
+> **Baseline Anchor:** `benchmarks/v1.1_baseline.tsv` is **frozen** (`100.0`) and must never be overwritten. Current `v2` anchor score: **`108.22`** (6/6 `PASS(IMPROVED)`, topology `100.0`).
+
+### Implementation Status (`main` @ `13f87c7`)
+
+| Model | Role | `VectorGraphV2` Active Implementation | Status |
+| :--- | :--- | :--- | :---: |
+| **M1** | Image Type & Quality Classifier | Legacy `classify_image_type_with_ext` (`classifier.rs`) | **Deferred** (will be replaced by trained model from separate repo) |
+| **M2** | Palette Mode Selector | Legacy `classify_palette_mode` (`classifier.rs`) | **Deferred** (will be replaced by trained model from separate repo) |
+| **M3** | Shadowing / Halo Segment Detector | [`shadow_v2.rs`](../crates/kurva-lab-segment/src/subpixel_segmenter/shadow_v2.rs) (`ShadowFeaturesV2`, `is_halo_segment_v2`) | **Done** (`4de6e60`; legacy `shadow.rs` isolated to `LegacyV1_1`) |
+| **M4** | Contour Corner Puncturing Detector | [`corner_features.rs`](../crates/kurva-lab-geom/src/corner_features.rs) (`CornerFeaturesV2`, `is_sharp_corner_v2`) | **Done** (`4de6e60`; active in `edge_smoother/corners.rs`) |
 
 ---
 

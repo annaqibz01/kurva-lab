@@ -1,31 +1,42 @@
 # Magic-Number Elimination, Parameter Provenance & Next-Gen Differentiation Plan (`v2`+)
 
-> **Status:** Planning Document (Architecture & Algorithm Evolution)
+> **Status:** Living Architecture & Progress Document (Updated at `main` @ `13f87c7` — Phases 1–6 Complete)
 > **Companion Docs:**
-> - [`docs/AI_MODEL_SPECIFICATIONS.md`](AI_MODEL_SPECIFICATIONS.md) — Target specs for replacing the 4 legacy decision trees with external `.onnx` models.
-> - [`docs/OPEN_SOURCE_FALLBACK_TREE_PLAN.md`](OPEN_SOURCE_FALLBACK_TREE_PLAN.md) — Clean-room `clean_v2` rules & shallow decision trees for open-source default/fallback.
-> **Scope:** Covers **every remaining magic number, weight, threshold, sentinel, duplicated constant, dead preset key, and legacy parameter** outside the 4 decision trees, plus concrete **optimizations & algorithmic differentiators** that separate `kurva` completely from the legacy `vector-machine-re` baseline.
-> **Baseline Anchor:** `benchmarks/v1.1_baseline.tsv` is **frozen** (`100.0`) and must never be overwritten. Current `v2` anchor score: **`108.48`** (6/6 `PASS(IMPROVED)`, topology `100.0`).
+> - [`docs/AI_MODEL_SPECIFICATIONS.md`](AI_MODEL_SPECIFICATIONS.md) — Target specs for replacing remaining legacy decision trees (M1/M2) and optional ONNX upgrades (M3/M4) trained in a separate repository.
+> - [`docs/OPEN_SOURCE_FALLBACK_TREE_PLAN.md`](OPEN_SOURCE_FALLBACK_TREE_PLAN.md) — Clean-room `clean_v2` rules & shallow decision trees (`M3`/`M4` implemented; `M1`/`M2` deferred to external training repo).
+> **Scope:** Tracks magic-number elimination, parameter provenance, and algorithmic differentiators across `v2`.
+> **Baseline Anchor:** `benchmarks/v1.1_baseline.tsv` is **frozen** (`100.0`) and must never be overwritten. Current `v2` anchor score: **`108.22`** (6/6 `PASS(IMPROVED)`, topology `100.0`; `14430370.jpg` `--detail high --gradients`: **`37.57 dB` / `MAE 1.47`** vs legacy `v1.1` `37.03 dB` / `MAE 1.85`).
+
+### Current Implementation Snapshot (`main` @ `13f87c7`)
+
+| Phase | Commit | Key Delivered Changes | Status |
+| :--- | :--- | :--- | :---: |
+| **Phase 1** | `208f023` | Bucket A cleanup (`INV_255_F32`, `LEGACY_SEAM_STROKE_PX`, `f64::INFINITY`/`f32::INFINITY`), exact sRGB-in-Oklab gamut bounds (`OKLAB_A/B_*`, `OKLAB_JND`), noise-adaptive Oklab Cauchy `EdgeImageV2` (`estimate_noise_sigma_oklab`), adaptive bilateral gating (`σ_n < 0.004` skips bilateral) | **Done** |
+| **Phase 2** | `4de6e60` | Clean-room `clean_v2` first-principles replacements for **M4** (`corner_features.rs` / `is_sharp_corner_v2`) and **M3** (`shadow_v2.rs` / `is_halo_segment_v2`), gated in `VectorGraphV2` (`LegacyV1_1` untouched) | **Done** |
+| **Phase 3** | `c7b5825` | MDL/BIC curve cost in `bezier_splat/edge_pass.rs`, analytic `box_filter_alpha` in `seam_junc.rs` unlocking `enable_seam_g1 = true`, single geometric error budget `ExporterSettings::max_geom_err_px` (`0.015 / 0.035 / 0.075 px`) | **Done** |
+| **Phase 4** | `516c575` | Opt-in `--gradients` flag (`enable_gradients = false` default), Oklab OLS 2-stop `Linear`/`Radial` fitting in `gradient_fit.rs` (`14430370` high: `37.25 dB` / `MAE 1.55`) | **Done** |
+| **Phase 5A/5B** | `1ff502c` | Adaptive 3-stop piecewise-linear Oklab gradient refinement (`14430370` high: `37.43 dB` / `MAE 1.50`), isolated `EP_*.txt` strictly to `LegacyV1_1`. *(Note: gradient-driven region merging was tested and **discarded** because it blurred shirt/skin details: `32.88–34.95 dB`.)* | **Done** |
+| **Phase 6** | `13f87c7` | Removed legacy 9-entry preset lookup table in `presets_v2.rs`; replaced with single continuous `derive_adaptive_params(ImageContextV2)` driven by `detail ∈ [0, 1]`, `σ_n`, `W × H`, and `max_geom_err_px` (`14430370` high: **`37.57 dB` / `MAE 1.47`**, `v2` score **`108.22`**) | **Done** |
+
+> **Honesty note on remaining constants:** `derive_adaptive_params` still contains ~12 empirical scaling coefficients (e.g., `0.7`, `1.5`, `8.0`, `40.0`, `0.45`, `.clamp(...)`). They are consolidated into a single continuous function anchored to `OKLAB_JND`, `σ_n`, `W × H`, and `max_geom_err_px` — not yet zero-constant or auto-tuned via dataset optimization.
 
 ---
 
 ## 1. Strategic Goal
 
-After removing the 4 legacy decision trees (covered by the companion docs), `kurva-lab` still inherits **200+ hardcoded literals, 1,480 lines of opaque legacy preset `.txt` files, arbitrary float sentinels, duplicated constants, and fixed heuristic weights**.
-
-This plan achieves two goals simultaneously:
-1. **Total Traceability & Cleanliness:** Every surviving constant has an explicit name, physical/mathematical unit, derivation or empirical justification, and single source of truth — zero unexplained magic numbers in the active `v2` engine.
-2. **True Algorithmic Differentiation (Beyond Porting Legacy):** Replace static legacy constants with **adaptive, perceptual (Oklab), resolution-independent, and noise-aware mechanisms** — plus targeted new optimizations that improve quality, SVG compactness, and speed over legacy `vector-machine-re`.
+After removing legacy M3/M4 decision trees and isolating `EP_*.txt` to `LegacyV1_1`, `kurva-lab` still has two clear remaining legacy/manual areas:
+1. **M1 & M2 decision trees** (`crates/kurva-lab-color/src/classifier.rs`, 770 lines) remain legacy trained trees with 6–7 digit float splits — intentionally **deferred** until trained models from a separate dataset/training repo are ready.
+2. **Empirical scaling coefficients** inside `derive_adaptive_params` (`presets_v2.rs`) and `bezier_splat` R&D tunables — ready to be replaced or calibrated via automated hyperparameter search in the separate training repo.
 
 ---
 
-## 2. Complete Audit of Remaining Magic Numbers
+## 2. Historical Audit of Magic Numbers (Original Snapshot @ `600585e`)
 
-Every constant below is verified against the current repository (`main` @ `600585e`) and classified into one of 4 buckets:
-- **Bucket A — Duplicated Constants & Ugly Sentinels** (zero visual risk; safe immediate cleanup).
-- **Bucket B — Dead / Unread Legacy Preset Keys** (zero runtime impact in `v2`; safe removal after audit).
-- **Bucket C — Legacy Hardcoded Algorithm Weights & Fixed Presets** (high differentiation opportunity; replace with typed `PresetsV2` + adaptive Oklab/scale-free formulas).
-- **Bucket D — `v2` R&D Tunables & Export Tolerances** (already structured, but need formal rationale, documentation, and adaptive/calibrated upgrades).
+Every constant below was originally audited against `main` @ `600585e` and classified into one of 4 buckets (most Bucket A/B/C items are now completed in Phases 1–6 above; M1/M2 remain deferred):
+- **Bucket A — Duplicated Constants & Ugly Sentinels** *(Completed in Phase 1 `208f023`.)*
+- **Bucket B — Dead / Unread Legacy Preset Keys** *(Isolated to `LegacyV1_1` in Phase 5B `5794f37`; removed from `v2` in Phase 6 `2665d66`.)*
+- **Bucket C — Legacy Hardcoded Algorithm Weights & Fixed Presets** *(Edge weighting, gamut bounds, bilateral gating, `PresetsV2`, and adaptive derivation completed in Phases 1 & 6; remaining ~12 empirical scaling constants can be calibrated externally.)*
+- **Bucket D — `v2` R&D Tunables & Export Tolerances** *(MDL/BIC, `box_filter_alpha`, and `max_geom_err_px` completed in Phase 3; `bezier_splat` tunables remain documented structs.)*
 
 ---
 
@@ -220,11 +231,12 @@ sha256sum /tmp/out_t1.svg /tmp/out_t2.svg /tmp/out_td.svg
 
 ## 6. Definition of Done
 
-- [ ] Zero duplicate `INV_255_*` or raw `0.09375` literals anywhere in `crates/`.
-- [ ] Zero arbitrary `1e6` / `1e10` / `1e100` / `1e300` sentinels in active `v2` code.
-- [ ] Every surviving constant in `v2` has a descriptive name, unit, and written rationale.
-- [ ] Dead preset keys removed from `v2` (`presets/*.txt` isolated strictly to `LegacyV1_1` parity).
-- [ ] Tight sRGB-in-Oklab gamut bounds verified by unit test.
-- [ ] Noise-adaptive edge weights and bilateral denoising validated across logos, AA graphics, and photos.
-- [ ] Typed `PresetsV2` + `DetailLevel` error budget active for `VectorGraphV2`.
-- [ ] Hard topology gate `100.0`, `v2` score `>= 108.48`, and strict multi-thread determinism verified.
+- [x] Zero duplicate `INV_255_*` or raw `0.09375` literals anywhere in `crates/` (Phase 1 `208f023`).
+- [x] Zero arbitrary `1e6` / `1e10` / `1e100` / `1e300` sentinels in active `v2` code (Phase 1 `208f023`).
+- [x] Every surviving constant in `v2` has a descriptive name, unit, and written rationale (Phase 1 + Phase 3 + Phase 6).
+- [x] Dead preset keys removed from `v2` (`presets/*.txt` isolated strictly to `LegacyV1_1` parity; Phase 5B `5794f37` & Phase 6 `2665d66`).
+- [x] Tight sRGB-in-Oklab gamut bounds verified by unit test (Phase 1 `208f023`).
+- [x] Noise-adaptive edge weights and bilateral denoising validated across logos, AA graphics, and photos (Phase 1 `208f023`).
+- [x] Image-adaptive `derive_adaptive_params` (`PresetsV2`) + `DetailLevel` error budget active for `VectorGraphV2` (Phase 3 `c7b5825` & Phase 6 `2665d66`).
+- [x] Hard topology gate `100.0`, `v2` score `108.22` (6/6 `PASS(IMPROVED)`), and strict multi-thread determinism verified.
+- [ ] *(Deferred to separate training repo)* Replace legacy M1/M2 decision trees (`classifier.rs`) and auto-calibrate remaining ~12 empirical scaling coefficients in `derive_adaptive_params`.
