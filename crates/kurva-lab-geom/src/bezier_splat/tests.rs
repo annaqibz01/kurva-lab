@@ -8,7 +8,7 @@ use super::band::{
 };
 use super::color_solve::solve_global_region_colors;
 use super::math::{make_line_cubic, sample_cubic_polyline, smoothstep_alpha};
-use super::seam_junc::{JunctionCtx, relax_internal_seams_g1, relax_junctions};
+use super::seam_junc::{JunctionCtx, SeamCtx, relax_internal_seams_g1, relax_junctions};
 use super::solver::{LmCtx, run_lm_5x5_on_band};
 use super::{BezierSplatParams, refine_graph_bezier_splat, refine_graph_bezier_splat_v2};
 use crate::edge_smoother::compute_all_face_areas_fast;
@@ -449,21 +449,31 @@ fn internal_seam_g1_smooths_gentle_kink_and_keeps_sharp_corner() {
     ca.get_coefficients();
     let mut cb = CubicBezier2 {
         cp: [
-            Vec2::new(10.0, 0.0),
-            Vec2::new(13.0, 0.5),
-            Vec2::new(17.0, 0.5),
-            Vec2::new(20.0, 0.5),
+            Vec2::new(10.0, 10.0),
+            Vec2::new(13.0, 10.5),
+            Vec2::new(17.0, 10.5),
+            Vec2::new(20.0, 10.5),
         ],
         ..CubicBezier2::default()
     };
     cb.get_coefficients();
+    let mut ca = CubicBezier2 {
+        cp: [
+            Vec2::new(0.0, 10.0),
+            Vec2::new(3.0, 10.0),
+            Vec2::new(7.0, 10.0),
+            Vec2::new(10.0, 10.0),
+        ],
+        ..CubicBezier2::default()
+    };
+    ca.get_coefficients();
     let mut graph = VectorGraph {
         width: 30,
         height: 20,
         nodes: vec![
-            make_node(0.0, 0.0, 3),
-            make_node(10.0, 0.0, 0),
-            make_node(20.0, 0.5, 3),
+            make_node(0.0, 10.0, 3),
+            make_node(10.0, 10.0, 0),
+            make_node(20.0, 10.5, 3),
         ],
         edges: vec![make_edge(
             0,
@@ -484,16 +494,49 @@ fn internal_seam_g1_smooths_gentle_kink_and_keeps_sharp_corner() {
             ],
             vec![NodeId(0), NodeId(1), NodeId(2)],
         )],
+        face_parent: vec![-1, -1],
         ..VectorGraph::default()
+    };
+    let mut img = Array2::new(30, 20);
+    let c0 = Color4::new(240, 240, 240, 255);
+    let c1 = Color4::new(20, 20, 20, 255);
+    for y in 0..20 {
+        let py = y as f64 + 0.5;
+        for x in 0..30 {
+            let px = x as f64 + 0.5;
+            let edge_y = 10.0 + 0.5 * (px / 20.0).clamp(0.0, 1.0);
+            let t = ((py - edge_y) / 1.5 + 0.5).clamp(0.0, 1.0);
+            let s = t * t * (3.0 - 2.0 * t);
+            let ch = |a: u8, b: u8| (a as f64 * (1.0 - s) + b as f64 * s).round() as u8;
+            *img.get_mut(x, y) = Color4::new(
+                ch(c0.d[0], c1.d[0]),
+                ch(c0.d[1], c1.d[1]),
+                ch(c0.d[2], c1.d[2]),
+                255,
+            );
+        }
+    }
+    let empty_seg = PixelMap::default();
+    let face_ok = vec![
+        oklab::bgra_u8_to_oklaba_f32(c0),
+        oklab::bgra_u8_to_oklaba_f32(c1),
+    ];
+    let params = BezierSplatParams {
+        enable_seam_g1: true,
+        ..BezierSplatParams::default()
     };
     let cos_pair = |a: Vec2<f64>, b: Vec2<f64>| a.dot(b) / (a.norm() * b.norm());
     let init_cos = cos_pair(ca.cp[3].sub(ca.cp[2]), cb.cp[1].sub(cb.cp[0]));
+    let face_parent = graph.face_parent.clone();
     relax_internal_seams_g1(
         &mut graph,
-        true,
-        &BezierSplatParams {
-            enable_seam_g1: true,
-            ..BezierSplatParams::default()
+        SeamCtx {
+            src_img: &img,
+            seg_map: &empty_seg,
+            face_oklab: &face_ok,
+            face_parent: &face_parent,
+            is_aa: true,
+            params: &params,
         },
     );
     let (EdgePrimitive::Cubic { curve: na, .. }, EdgePrimitive::Cubic { curve: nb, .. }) = (

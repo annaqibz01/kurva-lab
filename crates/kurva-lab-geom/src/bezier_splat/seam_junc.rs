@@ -20,22 +20,99 @@ pub(super) struct JunctionCtx<'a> {
     pub params: &'a BezierSplatParams,
 }
 
-/// Smooths gentle tangent kinks at internal seam nodes within each `SharedEdge`.
-/// 100% watertight because internal seams belong exclusively to a single edge.
-pub(super) fn relax_internal_seams_g1(
-    graph: &mut VectorGraph,
-    is_aa: bool,
-    params: &BezierSplatParams,
-) {
-    if !params.enable_seam_g1 || !is_aa {
+use super::band::{BandInput, SplatScratch, extract_band_samples, project_band_to_cubic};
+use super::edge_pass::resolve_effective_faces;
+use super::math::{approx_control_poly_len, smoothstep_alpha};
+
+/// Context for pixel-gated internal seam G1 tangent smoothing.
+#[derive(Clone, Copy)]
+pub(super) struct SeamCtx<'a> {
+    pub src_img: &'a Array2<Color4<u8>>,
+    pub seg_map: &'a PixelMap,
+    pub face_oklab: &'a [[f32; 4]],
+    pub face_parent: &'a [i32],
+    pub is_aa: bool,
+    pub params: &'a BezierSplatParams,
+}
+
+fn eval_band_mse(
+    cp: &[Vec2<f64>; 4],
+    m: usize,
+    band: &super::band::BandSamples,
+    band_radius: f64,
+    inv_tau: f32,
+    scratch: &mut SplatScratch,
+) -> Option<f64> {
+    project_band_to_cubic(cp, m, band, band_radius, true, scratch);
+    let mut err_sum = 0.0_f64;
+    let mut w_sum = 0.0_f64;
+    for i in 0..band.t_tgt.len() {
+        let a = smoothstep_alpha(scratch.sd[i], scratch.w_ang[i], inv_tau);
+        let r = (a - band.t_tgt[i]) as f64;
+        let w = band.wt[i] as f64;
+        err_sum += w * r * r;
+        w_sum += w;
+    }
+    (w_sum > 1e-9).then_some(err_sum / w_sum)
+}
+
+struct SeamBands<'a> {
+    ma: usize,
+    mb: usize,
+    band_a: &'a super::band::BandSamples,
+    band_b: &'a super::band::BandSamples,
+    band_radius: f64,
+    inv_tau: f32,
+}
+
+fn eval_pair_mse_cached(
+    ca: &[Vec2<f64>; 4],
+    cb: &[Vec2<f64>; 4],
+    sb: &SeamBands<'_>,
+    scratch: &mut SplatScratch,
+) -> Option<f64> {
+    let ea = eval_band_mse(ca, sb.ma, sb.band_a, sb.band_radius, sb.inv_tau, scratch)?;
+    let eb = eval_band_mse(cb, sb.mb, sb.band_b, sb.band_radius, sb.inv_tau, scratch)?;
+    Some(0.5 * (ea + eb))
+}
+
+/// Smooths gentle tangent kinks at internal seam nodes within each `SharedEdge`,
+/// accepting a blend only when local narrow-band Oklab coverage MSE strictly improves.
+pub(super) fn relax_internal_seams_g1(graph: &mut VectorGraph, ctx: SeamCtx<'_>) {
+    if !ctx.params.enable_seam_g1 || !ctx.is_aa {
         return;
     }
+    let inv_tau = (1.0 / ctx.params.init_tau_aa.max(ctx.params.min_tau)) as f32;
+    let mut scratch = SplatScratch::default();
     let nodes = &mut graph.nodes;
+
     for edge in &mut graph.edges {
         let len = edge.fitted_segments.len();
         if len < 2 {
             continue;
         }
+        let Some((eff_l, eff_r)) = resolve_effective_faces(edge, ctx.face_parent) else {
+            continue;
+        };
+        let (Some(&cl_ok), Some(&cr_ok)) = (
+            ctx.face_oklab.get(eff_l as usize),
+            ctx.face_oklab.get(eff_r as usize),
+        ) else {
+            continue;
+        };
+        let contrast = EdgeContrast::from_faces(cl_ok, cr_ok);
+        if contrast.d_ok_sq < ctx.params.min_delta_e * ctx.params.min_delta_e {
+            continue;
+        }
+        let band_inp = BandInput {
+            src_img: ctx.src_img,
+            seg_map: ctx.seg_map,
+            left_face: eff_l,
+            right_face: eff_r,
+            contrast,
+            is_aa: true,
+            params: ctx.params,
+        };
         for k in 0..(len - 1) {
             let (left_slice, right_slice) = edge.fitted_segments.split_at_mut(k + 1);
             let (
@@ -56,17 +133,30 @@ pub(super) fn relax_internal_seams_g1(
             if *ea != *sb || *ea == edge.start_node || *ea == edge.end_node {
                 continue;
             }
-            apply_seam_g1_pair(nodes, *ea, ca, cb, params.seam_max_disp);
+            let pair_ctx = SeamPairCtx {
+                seam_max_disp: ctx.params.seam_max_disp,
+                band_inp,
+                inv_tau,
+            };
+            apply_seam_g1_pair_gated(nodes, *ea, ca, cb, pair_ctx, &mut scratch);
         }
     }
 }
 
-fn apply_seam_g1_pair(
+#[derive(Clone, Copy)]
+struct SeamPairCtx<'a> {
+    seam_max_disp: f64,
+    band_inp: BandInput<'a>,
+    inv_tau: f32,
+}
+
+fn apply_seam_g1_pair_gated(
     nodes: &mut [kurva_lab_core::Node],
     seam_id: kurva_lab_core::NodeId,
     ca: &mut kurva_lab_core::CubicBezier2,
     cb: &mut kurva_lab_core::CubicBezier2,
-    seam_max_disp: f64,
+    pctx: SeamPairCtx<'_>,
+    scratch: &mut SplatScratch,
 ) {
     let tin = ca.cp[3].sub(ca.cp[2]);
     let tout = cb.cp[1].sub(cb.cp[0]);
@@ -76,7 +166,8 @@ fn apply_seam_g1_pair(
     }
     let uin = tin.scale(1.0 / lin);
     let uout = tout.scale(1.0 / lout);
-    if uin.dot(uout) <= 0.96 {
+    let cos_ang = uin.dot(uout);
+    if cos_ang <= 0.95 || cos_ang >= 0.999 {
         return;
     }
     let avg_dir = uin.add(uout);
@@ -85,26 +176,85 @@ fn apply_seam_g1_pair(
         return;
     }
     let u = avg_dir.scale(1.0 / avg_len);
-    let dir_in = uin.scale(0.65).add(u.scale(0.35));
-    let dir_out = uout.scale(0.65).add(u.scale(0.35));
-    let (n_in, n_out) = (dir_in.norm(), dir_out.norm());
-    if n_in <= 1e-6 || n_out <= 1e-6 {
+
+    let ma = (approx_control_poly_len(&ca.cp).ceil() as usize).clamp(8, 24);
+    let mb = (approx_control_poly_len(&cb.cp).ceil() as usize).clamp(8, 24);
+    let mut band_a = std::mem::take(&mut scratch.band);
+    let mut band_b = std::mem::take(&mut scratch.sub_band);
+    let ok_a = extract_band_samples(
+        &ca.cp,
+        ma,
+        pctx.band_inp,
+        &mut scratch.pts,
+        &mut scratch.normals,
+        &mut band_a,
+    );
+    let ok_b = ok_a
+        && extract_band_samples(
+            &cb.cp,
+            mb,
+            pctx.band_inp,
+            &mut scratch.pts,
+            &mut scratch.normals,
+            &mut band_b,
+        );
+    if !ok_b {
+        scratch.band = band_a;
+        scratch.sub_band = band_b;
         return;
     }
+
+    let sb = SeamBands {
+        ma,
+        mb,
+        band_a: &band_a,
+        band_b: &band_b,
+        band_radius: pctx.band_inp.params.band_radius,
+        inv_tau: pctx.inv_tau,
+    };
+    let Some(base_mse) = eval_pair_mse_cached(&ca.cp, &cb.cp, &sb, scratch) else {
+        scratch.band = band_a;
+        scratch.sub_band = band_b;
+        return;
+    };
 
     let nid = seam_id.0 as usize;
     let init_pos = nodes[nid].init_pos;
     let seam_mid = ca.cp[2].add(cb.cp[1]).scale(0.5);
-    let raw_seam = ca.cp[3].scale(0.75).add(seam_mid.scale(0.25));
-    let new_seam = clamp_radial(raw_seam, init_pos, seam_max_disp);
 
-    nodes[nid].pos = new_seam;
-    ca.cp[3] = new_seam;
-    cb.cp[0] = new_seam;
-    ca.cp[2] = new_seam.sub(dir_in.scale(lin / n_in));
-    cb.cp[1] = new_seam.add(dir_out.scale(lout / n_out));
-    ca.get_coefficients();
-    cb.get_coefficients();
+    for alpha in [0.35_f64, 0.18, 0.08] {
+        let dir_in = uin.scale(1.0 - alpha).add(u.scale(alpha));
+        let dir_out = uout.scale(1.0 - alpha).add(u.scale(alpha));
+        let (n_in, n_out) = (dir_in.norm(), dir_out.norm());
+        if n_in <= 1e-6 || n_out <= 1e-6 {
+            continue;
+        }
+        let seam_blend = alpha * 0.5;
+        let raw_seam = ca.cp[3]
+            .scale(1.0 - seam_blend)
+            .add(seam_mid.scale(seam_blend));
+        let new_seam = clamp_radial(raw_seam, init_pos, pctx.seam_max_disp);
+
+        let mut cand_a = ca.cp;
+        let mut cand_b = cb.cp;
+        cand_a[3] = new_seam;
+        cand_b[0] = new_seam;
+        cand_a[2] = new_seam.sub(dir_in.scale(lin / n_in));
+        cand_b[1] = new_seam.add(dir_out.scale(lout / n_out));
+
+        if let Some(cand_mse) = eval_pair_mse_cached(&cand_a, &cand_b, &sb, scratch)
+            && cand_mse < base_mse
+        {
+            nodes[nid].pos = new_seam;
+            ca.cp = cand_a;
+            cb.cp = cand_b;
+            ca.get_coefficients();
+            cb.get_coefficients();
+            break;
+        }
+    }
+    scratch.band = band_a;
+    scratch.sub_band = band_b;
 }
 
 /// Computes an incident-edge signed shoelace check to verify no face sharing `nid`
