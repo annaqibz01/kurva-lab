@@ -7,6 +7,7 @@ pub mod contour_smoother;
 pub mod edge_fitter;
 pub mod edge_smoother;
 pub mod exact_gm;
+pub(crate) mod geom_util;
 pub mod graph_builder;
 
 pub use bezier_fitter::{BezierFitterParams, fit_contours, fit_contours_ex};
