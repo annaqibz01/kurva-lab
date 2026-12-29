@@ -82,6 +82,10 @@ pub struct BezierSplatParams {
     pub enable_cubic_merge: bool,
     pub cubic_merge_cos_min: f64,
     pub cubic_merge_max_err_px: f64,
+
+    // Phase 8: strict G1 tangent lock across smooth non-corner cubic junctions
+    pub enable_strict_g1: bool,
+    pub strict_g1_cos_min: f64,
 }
 
 impl Default for BezierSplatParams {
@@ -128,6 +132,9 @@ impl Default for BezierSplatParams {
             enable_cubic_merge: true,
             cubic_merge_cos_min: 0.94,
             cubic_merge_max_err_px: 0.35,
+
+            enable_strict_g1: true,
+            strict_g1_cos_min: 0.9063, // cos(25°)
         }
     }
 }
@@ -242,8 +249,11 @@ pub fn refine_graph_bezier_splat_v2(
         }
     }
 
-    // Phase 4: Watertight G1 cubic-pair merging (replaces chains of micro-cubics with smooth sweeps).
+    // Phase 4: Watertight G1 cubic-pair merging + strict G1 tangent lock on AA curves.
     merge_pass::merge_smooth_cubics_graph(graph, params);
+    if is_aa {
+        merge_pass::enforce_strict_g1_graph(graph, params);
+    }
 }
 
 /// Backward-compatible wrapper preserving the v1 signature (geometry-only refinement).
